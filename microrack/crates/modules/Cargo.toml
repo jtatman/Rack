@@ -1,0 +1,13 @@
+[package]
+name = "microrack-modules"
+version = "0.1.0"
+edition = "2021"
+description = "Concrete modules (VCO, VCF, ...) wiring the dsp primitives onto the engine Module trait."
+
+[lib]
+name = "microrack_modules"
+path = "src/lib.rs"
+
+[dependencies]
+microrack-engine = { path = "../engine" }
+microrack-dsp = { path = "../dsp" }

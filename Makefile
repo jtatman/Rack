@@ -120,6 +120,10 @@ run: $(STANDALONE_TARGET)
 runr: $(STANDALONE_TARGET)
 	./$<
 
+# Headless test-suite (links libRack.so, no GL). See tests/.
+test: $(TARGET)
+	$(MAKE) -C tests run RACK_DIR=..
+
 debug: $(STANDALONE_TARGET)
 ifdef ARCH_MAC
 	lldb -- ./$< -d

@@ -1,0 +1,103 @@
+//! microrack CLI.
+//!
+//!   microrack render [out.wav] [seconds]   # offline render (always available)
+//!   microrack play [seconds]               # live audio (build with --features live)
+
+fn main() {
+    let args: Vec<String> = std::env::args().collect();
+    let cmd = args.get(1).map(String::as_str).unwrap_or("render");
+    let sample_rate = 44_100.0_f32;
+
+    match cmd {
+        "render" => {
+            let out = args
+                .get(2)
+                .cloned()
+                .unwrap_or_else(|| "microrack-demo.wav".to_string());
+            let seconds: f32 = args.get(3).and_then(|s| s.parse().ok()).unwrap_or(5.0);
+
+            let mut patch = microrack_app::demo_patch(sample_rate);
+            let buf = microrack_app::render(&mut patch, seconds, sample_rate);
+            microrack_app::write_wav(&out, &buf, sample_rate as u32).expect("failed to write WAV");
+            eprintln!(
+                "rendered {seconds}s -> {out}  ({} samples @ {sample_rate} Hz)",
+                buf.len()
+            );
+        }
+        "generate" => {
+            let out = args
+                .get(2)
+                .cloned()
+                .unwrap_or_else(|| "microrack-generative.wav".to_string());
+            let seconds: f32 = args.get(3).and_then(|s| s.parse().ok()).unwrap_or(20.0);
+            // Optional 4th arg pins the seed (reproducible); otherwise entropy.
+            let seed: u64 = args
+                .get(4)
+                .and_then(|s| s.parse().ok())
+                .unwrap_or_else(microrack_app::entropy_seed);
+            let mut controls = microrack_app::GenerativeControls::default();
+            if let Some(scale) = args.get(5).and_then(|s| s.parse::<usize>().ok()) {
+                controls.scale = scale; // 0=chromatic 1=major 2=minor 3=min-pent 4=maj-pent
+            }
+
+            let mut patch = microrack_app::generative_patch_controlled(sample_rate, seed, controls);
+            let buf = microrack_app::render(&mut patch, seconds, sample_rate);
+            microrack_app::write_wav(&out, &buf, sample_rate as u32).expect("failed to write WAV");
+            eprintln!(
+                "generated {seconds}s (seed {seed}, scale {}) -> {out}  ({} samples)",
+                controls.scale,
+                buf.len()
+            );
+        }
+        "midi" => {
+            let out = args
+                .get(2)
+                .cloned()
+                .unwrap_or_else(|| "microrack-midi.wav".to_string());
+            let seconds: f32 = args.get(3).and_then(|s| s.parse().ok()).unwrap_or(6.0);
+
+            let buf = microrack_app::render_midi_demo(seconds, sample_rate);
+            microrack_app::write_wav(&out, &buf, sample_rate as u32).expect("failed to write WAV");
+            eprintln!(
+                "rendered MIDI melody demo -> {out}  ({} samples @ {sample_rate} Hz)",
+                buf.len()
+            );
+        }
+        "poly" => {
+            let out = args
+                .get(2)
+                .cloned()
+                .unwrap_or_else(|| "microrack-poly.wav".to_string());
+            let seconds: f32 = args.get(3).and_then(|s| s.parse().ok()).unwrap_or(6.0);
+
+            let buf = microrack_app::render_poly_midi_demo(seconds, sample_rate);
+            microrack_app::write_wav(&out, &buf, sample_rate as u32).expect("failed to write WAV");
+            eprintln!(
+                "rendered polyphonic MIDI chords -> {out}  ({} samples @ {sample_rate} Hz)",
+                buf.len()
+            );
+        }
+        "play" => {
+            let seconds: f32 = args.get(2).and_then(|s| s.parse().ok()).unwrap_or(10.0);
+            #[cfg(feature = "live")]
+            {
+                microrack_app::play(sample_rate, seconds);
+            }
+            #[cfg(not(feature = "live"))]
+            {
+                let _ = seconds;
+                eprintln!(
+                    "built without live audio. Rebuild with `--features live`, \
+                     or render a file:  microrack render out.wav"
+                );
+            }
+        }
+        _ => {
+            eprintln!(
+                "usage: microrack [render | generate | midi | poly <out.wav> [secs] \
+                 | play [secs]]"
+            );
+            std::process::exit(2);
+        }
+    }
+}

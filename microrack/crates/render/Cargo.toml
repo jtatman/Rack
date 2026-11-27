@@ -1,0 +1,9 @@
+[package]
+name = "microrack-render"
+version = "0.1.0"
+edition = "2021"
+description = "Framebuffer-cached vector UI: the backend-agnostic half of VCV Rack's render recipe."
+
+[lib]
+name = "microrack_render"
+path = "src/lib.rs"

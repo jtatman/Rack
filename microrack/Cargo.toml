@@ -1,0 +1,16 @@
+[workspace]
+resolver = "2"
+members = ["crates/engine", "crates/render", "crates/dsp", "crates/modules", "crates/app", "crates/gui"]
+
+# microrack — a micro-clone of VCV Rack, scaffolded from two recipes traced
+# out of the upstream C++ source (see ../mnemoria / `bd memories`):
+#   - rack-engine-worker-barrier-recipe  -> crates/engine
+#   - rack-gui-cross-platform-render-recipe -> crates/render
+#
+# The scaffold deliberately has ZERO external dependencies so it compiles and
+# `cargo test`s anywhere, offline, with no GPU. The parts that are pure
+# algorithm (the lock-free barriers, the work-stealing scheduler, the
+# framebuffer re-render decision) are implemented for real and tested. The one
+# genuinely platform-specific, dependency-heavy part — the OpenGL/NanoVG
+# binding — is left as a documented trait seam (`render::Renderer`) for a real
+# backend (glfw-rs + glow + femtovg) to fill in later.

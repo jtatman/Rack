@@ -1,0 +1,9 @@
+[package]
+name = "microrack-engine"
+version = "0.1.0"
+edition = "2021"
+description = "Real-time module-graph engine: safe Rust port of VCV Rack's worker-pool/barrier model."
+
+[lib]
+name = "microrack_engine"
+path = "src/lib.rs"

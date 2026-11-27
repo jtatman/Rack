@@ -1,0 +1,23 @@
+{
+  "slug": "FrankensteinTest",
+  "name": "Frankenstein Test",
+  "version": "2.0.0",
+  "license": "GPL-3.0-or-later",
+  "brand": "Frankenstein",
+  "author": "james",
+  "description": "Side-load test plugin for VCV Rack host-research fork.",
+  "modules": [
+    {
+      "slug": "CVTap",
+      "name": "CV Tap",
+      "description": "Passes a CV signal through while duplicating it to an output, with a level LED. Proves the plugin ABI and the port/process model.",
+      "tags": ["Utility", "Polyphonic"]
+    },
+    {
+      "slug": "CVMIDIBus",
+      "name": "CV-MIDI Bus",
+      "description": "Captures polyphonic CV (pitch, gate, velocity, aftertouch, pitch-bend, mod, clock, transport) and emits MIDI to any output, including the internal Loopback bus.",
+      "tags": ["MIDI", "External", "Polyphonic"]
+    }
+  ]
+}

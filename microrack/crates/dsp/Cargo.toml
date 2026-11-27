@@ -1,0 +1,9 @@
+[package]
+name = "microrack-dsp"
+version = "0.1.0"
+edition = "2021"
+description = "CPU-efficient DSP primitives (oscillators, filters, envelopes, noise) for the micro-clone."
+
+[lib]
+name = "microrack_dsp"
+path = "src/lib.rs"

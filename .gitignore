@@ -16,6 +16,7 @@
 /Rack
 /dep
 /dist
+/tests/test
 
 # Rack folders
 /plugins
@@ -27,3 +28,10 @@
 /settings.json
 /screenshots
 /selections
+
+# Beads / Dolt files (added by bd init)
+.dolt/
+*.db
+.beads-credential-key
+.beads/proxieddb/
+*.gate.lock*

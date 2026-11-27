@@ -1,0 +1,26 @@
+[package]
+name = "microrack-app"
+version = "0.1.0"
+edition = "2021"
+description = "microrack host app: offline WAV render (always) and live audio via cpal (feature live)."
+
+[lib]
+name = "microrack_app"
+path = "src/lib.rs"
+
+[[bin]]
+name = "microrack"
+path = "src/main.rs"
+
+[dependencies]
+microrack-engine = { path = "../engine" }
+microrack-dsp = { path = "../dsp" }
+microrack-modules = { path = "../modules" }
+# Real-time audio/MIDI are optional so the core stays zero-dependency and the
+# workspace builds/tests offline. Enable with `--features live` / `--features midi`.
+cpal = { version = "0.15.3", optional = true }
+midir = { version = "0.10.1", optional = true }
+
+[features]
+live = ["dep:cpal"]
+midi = ["dep:midir"]
