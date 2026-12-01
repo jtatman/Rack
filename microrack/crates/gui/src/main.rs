@@ -1,11 +1,12 @@
 //! microrack-gui CLI.
 //!
-//!   microrack-gui screenshot [out.png]   # headless CPU render to PNG (always)
+//!   microrack-gui screenshot [out.png]   # headless CPU render of one panel (always)
+//!   microrack-gui rack [out.png]         # headless CPU render of the whole rack (always)
 //!   microrack-gui run                     # live GL window (build with --features gl)
 
 fn main() {
     let args: Vec<String> = std::env::args().collect();
-    match args.get(1).map(String::as_str).unwrap_or("screenshot") {
+    match args.get(1).map(String::as_str).unwrap_or("rack") {
         "screenshot" => {
             let out = args
                 .get(2)
@@ -21,6 +22,20 @@ fn main() {
                 }
             }
         }
+        "rack" => {
+            let out = args
+                .get(2)
+                .cloned()
+                .unwrap_or_else(|| "microrack-rack.png".to_string());
+            let (width, height) = (618u32, 300u32);
+            match microrack_gui::screenshot_rack(&out, width, height) {
+                Ok(()) => eprintln!("wrote {out}  ({width}x{height})"),
+                Err(e) => {
+                    eprintln!("rack screenshot failed: {e}");
+                    std::process::exit(1);
+                }
+            }
+        }
         "run" => {
             #[cfg(feature = "gl")]
             {
@@ -32,7 +47,7 @@ fn main() {
             }
         }
         _ => {
-            eprintln!("usage: microrack-gui [screenshot <out.png> | run]");
+            eprintln!("usage: microrack-gui [rack <out.png> | screenshot <out.png> | run]");
             std::process::exit(2);
         }
     }

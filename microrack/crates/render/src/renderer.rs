@@ -18,6 +18,14 @@ use crate::math::{Rect, Vec2};
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct FbHandle(pub u32);
 
+/// Horizontal text alignment for [`Renderer::fill_text`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TextAlign {
+    Left,
+    Center,
+    Right,
+}
+
 /// The drawing operations the cached-panel pipeline needs. A real backend wires
 /// these to femtovg + glow; everything else in this crate is independent of it.
 pub trait Renderer {
@@ -50,6 +58,19 @@ pub trait Renderer {
     fn fill_circle(&mut self, cx: f32, cy: f32, radius: f32, color: [f32; 4]);
     /// Stroke a polyline (`nvgMoveTo`/`nvgLineTo` + `nvgStroke`) — e.g. a scope trace.
     fn stroke_polyline(&mut self, points: &[Vec2], color: [f32; 4], width: f32);
+
+    /// Draw one line of text at the `(x, y)` baseline, `size` px (`nvgText`).
+    /// Default no-op so a backend without text still renders the rest of a scene.
+    fn fill_text(
+        &mut self,
+        _x: f32,
+        _y: f32,
+        _size: f32,
+        _text: &str,
+        _color: [f32; 4],
+        _align: TextAlign,
+    ) {
+    }
 }
 
 /// A no-op renderer that only hands out handles and records nothing, so the
@@ -63,6 +84,7 @@ pub struct NoopRenderer {
     pub rect_count: u32,
     pub circle_count: u32,
     pub polyline_count: u32,
+    pub text_count: u32,
 }
 
 impl NoopRenderer {
@@ -93,6 +115,17 @@ impl Renderer for NoopRenderer {
     }
     fn stroke_polyline(&mut self, _points: &[Vec2], _color: [f32; 4], _width: f32) {
         self.polyline_count += 1;
+    }
+    fn fill_text(
+        &mut self,
+        _x: f32,
+        _y: f32,
+        _size: f32,
+        _text: &str,
+        _color: [f32; 4],
+        _align: TextAlign,
+    ) {
+        self.text_count += 1;
     }
 }
 

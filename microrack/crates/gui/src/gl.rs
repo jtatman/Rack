@@ -5,8 +5,11 @@
 //! It needs a display/GPU to run (a desktop or the Raspberry Pi); the CPU
 //! `screenshot` path renders the identical picture anywhere.
 
-use femtovg::{renderer::OpenGl, Canvas, Color, Paint, Path};
-use microrack_render::{draw_module_panel, FbHandle, Rect, Renderer, Vec2};
+use femtovg::{renderer::OpenGl, Align, Baseline, Canvas, Color, FontId, Paint, Path};
+use microrack_render::{draw_rack, FbHandle, Rect, Renderer, TextAlign, Vec2};
+
+/// The embedded UI font (Share Tech Mono, SIL OFL — see `assets/FONT-LICENSE.txt`).
+static FONT_DATA: &[u8] = include_bytes!("../assets/font.ttf");
 
 fn col(c: [f32; 4]) -> Color {
     Color::rgbaf(c[0], c[1], c[2], c[3])
@@ -16,6 +19,7 @@ fn col(c: [f32; 4]) -> Color {
 /// each call to its NanoVG-equivalent femtovg path op.
 pub struct FemtoRenderer<'a> {
     pub canvas: &'a mut Canvas<OpenGl>,
+    pub font: FontId,
 }
 
 impl Renderer for FemtoRenderer<'_> {
@@ -60,6 +64,19 @@ impl Renderer for FemtoRenderer<'_> {
         let paint = Paint::color(col(color)).with_line_width(width);
         self.canvas.stroke_path(&p, &paint);
     }
+
+    fn fill_text(&mut self, x: f32, y: f32, size: f32, text: &str, color: [f32; 4], align: TextAlign) {
+        let mut paint = Paint::color(col(color));
+        paint.set_font(&[self.font]);
+        paint.set_font_size(size);
+        paint.set_text_baseline(Baseline::Alphabetic);
+        paint.set_text_align(match align {
+            TextAlign::Left => Align::Left,
+            TextAlign::Center => Align::Center,
+            TextAlign::Right => Align::Right,
+        });
+        let _ = self.canvas.fill_text(x, y, text, &paint);
+    }
 }
 
 /// Open a GL window and render the module panel + live scope until closed.
@@ -92,7 +109,7 @@ fn try_run_window() -> Result<(), String> {
     let event_loop = EventLoop::new().map_err(|e| e.to_string())?;
     let window_builder = WindowBuilder::new()
         .with_title("microrack")
-        .with_inner_size(winit::dpi::LogicalSize::new(240.0, 380.0));
+        .with_inner_size(winit::dpi::LogicalSize::new(640.0, 300.0));
 
     let template = ConfigTemplateBuilder::new().with_alpha_size(8);
     let (window, gl_config) = DisplayBuilder::new()
@@ -132,6 +149,7 @@ fn try_run_window() -> Result<(), String> {
     }
     .map_err(|e| e.to_string())?;
     let mut canvas = Canvas::new(renderer).map_err(|e| e.to_string())?;
+    let font = canvas.add_font_mem(FONT_DATA).map_err(|e| e.to_string())?;
 
     event_loop
         .run(move |event, elwt| match event {
@@ -144,13 +162,16 @@ fn try_run_window() -> Result<(), String> {
                 canvas.set_size(size.width, size.height, window.scale_factor() as f32);
                 canvas.clear_rect(0, 0, size.width, size.height, Color::rgbf(0.1, 0.1, 0.12));
                 {
-                    let mut r = FemtoRenderer { canvas: &mut canvas };
-                    let samples = crate::scope_samples(size.width as usize);
-                    draw_module_panel(
+                    let (modules, cables) = crate::demo_rack();
+                    let mut r = FemtoRenderer {
+                        canvas: &mut canvas,
+                        font,
+                    };
+                    draw_rack(
                         &mut r,
                         Vec2::new(size.width as f32, size.height as f32),
-                        4,
-                        &samples,
+                        &modules,
+                        &cables,
                     );
                 }
                 canvas.flush();

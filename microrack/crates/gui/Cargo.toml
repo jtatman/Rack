@@ -17,6 +17,8 @@ microrack-render = { path = "../render" }
 microrack-dsp = { path = "../dsp" }
 # CPU rasterizer for headless PNG screenshots — pure Rust, no GL/display needed.
 tiny-skia = "0.11.4"
+# Pure-Rust glyph rasterization for text labels on the CPU backend.
+ab_glyph = "0.2.29"
 
 # GL window backend (optional): the femtovg Renderer + a glutin/winit window.
 # Enable with `--features gl` (needs a display / GPU; e.g. a desktop or the Pi).

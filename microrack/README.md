@@ -10,10 +10,13 @@ the key CPU win for the Pi — and it **plays polyphonically from MIDI**: a
 controller (or network rtpMIDI on the Pi) drives voices spread across the SIMD
 lanes. And it has a **GUI**: a module panel with a live oscilloscope, drawn
 through a backend seam with a headless CPU renderer (PNG) and a **femtovg GL
-window** (the OpenGL/NanoVG path, feature `gl`).
+window** (the OpenGL/NanoVG path, feature `gl`). The GUI draws the whole
+generative patch as a **rack**: labelled module panels with knobs and colour-coded
+in/out jacks, wired by drooping patch cables (text via
+[ab_glyph](https://crates.io/crates/ab_glyph), so it renders anywhere).
 
 The **core crates are zero-dependency** and `cargo test` anywhere, offline, with
-no GPU (**62 tests, all green**); the optional `live`/`midi`/`gl` features pull
+no GPU (**63 tests, all green**); the optional `live`/`midi`/`gl` features pull
 cpal / midir / femtovg + the platform backends.
 
 ## Layout
@@ -25,7 +28,7 @@ cpal / midir / femtovg + the platform backends.
 | [`crates/modules`](crates/modules) | modules: VCO, VCF, LFO, Clock, Random, Env, VCA | **Real + tested** |
 | [`crates/render`](crates/render) | the UI `Renderer` seam + `scene` (`rack-gui-cross-platform-render-recipe`) | **Real + tested** |
 | [`crates/app`](crates/app) | host app: WAV/MIDI render + live cpal/midir | **Real + tested** |
-| [`crates/gui`](crates/gui) | GUI: tiny-skia CPU screenshot + femtovg GL window | **CPU verified; GL builds/runs** |
+| [`crates/gui`](crates/gui) | GUI: labelled rack (tiny-skia CPU PNG) + femtovg GL window | **CPU verified; GL builds/runs** |
 
 (The names in parentheses are `bd` memories in the parent repo, e.g. `bd memories osc-cv`.)
 
@@ -66,10 +69,12 @@ The backend-agnostic half of VCV's render recipe (`FramebufferWidget`):
   subpixel move ≥ 0.1px, zoom change, or viewport leaving the cached clip box).
   Pure math, fully tested.
 - **`renderer.rs`** — the `Renderer` trait: the GL/NanoVG seam (rounded rects,
-  circles, polylines, framebuffer blit), each mapped to its NanoVG call.
-  `NoopRenderer` exercises the control flow headlessly.
-- **`scene.rs`** — `draw_module_panel`: a backend-agnostic module (panel, title,
-  ports, live oscilloscope) drawn with trait calls, tested via `NoopRenderer`.
+  circles, polylines, **text** with `TextAlign`, framebuffer blit), each mapped
+  to its NanoVG call. `NoopRenderer` exercises the control flow headlessly.
+- **`scene.rs`** — `draw_module_panel` (one panel, title, ports, live
+  oscilloscope) and `draw_rack` (a row of labelled `ModuleView`s — title, knobs,
+  in/out jacks — wired by `CableView` patch cables), drawn with trait calls and
+  tested via `NoopRenderer`.
 
 ### `crates/dsp` — the DSP primitive library
 
@@ -128,11 +133,15 @@ non-silent, bounded, and *dynamic* (it has quiet gaps between plucks).
 Two renderers behind the one `Renderer` seam, drawing the same `scene`:
 
 - **`skia.rs`** — `SkiaRenderer`, a headless **tiny-skia** CPU rasterizer that
-  writes a PNG with no GL or display. `microrack-gui screenshot out.png` renders
-  the panel + scope anywhere (the verifiable artifact).
+  writes a PNG with no GL or display; text is rasterized with **ab_glyph** and
+  alpha-blended into the pixmap. `microrack-gui rack out.png` renders the whole
+  rack (and `screenshot out.png` the single panel) anywhere — the verifiable
+  artifact. The demo rack (`demo_rack`) is the generative chain Clock → Random →
+  Quantize → VCO → VCF → VCA.
 - **`gl.rs`** (feature `gl`) — `FemtoRenderer`, the **femtovg** `Renderer` over a
-  `Canvas<OpenGl>`, plus a glutin/winit window (`microrack-gui run`). The
-  on-device path; it fails gracefully where there's no GL driver (e.g. WSL).
+  `Canvas<OpenGl>` (text via `canvas.fill_text`), plus a glutin/winit window
+  (`microrack-gui run`) that draws the same rack. The on-device path; it fails
+  gracefully where there's no GL driver (e.g. WSL).
 
 ## Run
 
@@ -146,7 +155,8 @@ cargo run -p microrack-app -- poly out.wav 6               # a polyphonic chord 
 cargo run -p microrack-app -- render out.wav 5             # the simpler VCO→filter demo
 cargo run -p microrack-app --features live -- play 10      # live: the black box
 cargo run -p microrack-app --features live,midi -- play 60 # live: play it from a controller
-cargo run -p microrack-gui -- screenshot ui.png            # render the module UI to a PNG
+cargo run -p microrack-gui -- rack rack.png               # render the whole generative rack to a PNG
+cargo run -p microrack-gui -- screenshot ui.png           # render a single module panel + scope
 cargo run -p microrack-gui --features gl -- run            # the femtovg GL window (needs a GPU)
 ```
 
@@ -160,5 +170,7 @@ device is present, so they're safe to try anywhere. On the Pi, network rtpMIDI v
 1. **Richer polyphony**: reuse/reset/MPE voice modes, per-voice detune/pan.
 2. **Wire params to the UI**: modules now expose live params + metadata; hook
    them to context menus / knobs in the GUI (mouse interaction) and MIDI learn.
-3. **Flesh out the UI**: FBO-cached panels (wire `FramebufferCache` in), text and
-   labels, and mouse→param + cable editing — a usable rack, not just a view.
+3. **Flesh out the UI**: text + labels and a full labelled rack (knobs, jacks,
+   patch cables) are **done**; remaining is FBO-cached panels (wire
+   `FramebufferCache` in) and mouse→param + cable editing — an *interactive* rack,
+   not just a view.

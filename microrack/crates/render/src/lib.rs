@@ -22,5 +22,5 @@ pub mod scene;
 
 pub use framebuffer::FramebufferCache;
 pub use math::{Rect, Vec2};
-pub use renderer::{FbHandle, NoopRenderer, Renderer};
-pub use scene::draw_module_panel;
+pub use renderer::{FbHandle, NoopRenderer, Renderer, TextAlign};
+pub use scene::{draw_module_panel, draw_rack, CableView, Knob, ModuleView};

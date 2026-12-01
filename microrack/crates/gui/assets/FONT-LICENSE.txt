@@ -1,0 +1,1 @@
+font.ttf is Share Tech Mono (SIL Open Font License 1.1), embedded for UI labels.

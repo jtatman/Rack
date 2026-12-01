@@ -2,17 +2,23 @@
 //! the exact same scene the GL window draws can be rendered to a PNG with no GL
 //! context and no display.
 
-use microrack_render::{FbHandle, Rect, Renderer, Vec2};
+use ab_glyph::{Font, FontRef, PxScale, ScaleFont};
+use microrack_render::{FbHandle, Rect, Renderer, TextAlign, Vec2};
 use tiny_skia::{Color, FillRule, Paint, PathBuilder, Pixmap, Rect as SkRect, Stroke, Transform};
+
+/// The embedded UI font (Share Tech Mono, SIL OFL — see `assets/FONT-LICENSE.txt`).
+static FONT_DATA: &[u8] = include_bytes!("../assets/font.ttf");
 
 /// A `Renderer` that rasterizes onto an owned `Pixmap`.
 pub struct SkiaRenderer {
     pub pixmap: Pixmap,
+    font: FontRef<'static>,
 }
 
 impl SkiaRenderer {
     pub fn new(width: u32, height: u32) -> Option<Self> {
-        Pixmap::new(width, height).map(|pixmap| Self { pixmap })
+        let font = FontRef::try_from_slice(FONT_DATA).ok()?;
+        Pixmap::new(width, height).map(|pixmap| Self { pixmap, font })
     }
 
     fn paint(color: [f32; 4]) -> Paint<'static> {
@@ -70,6 +76,58 @@ impl Renderer for SkiaRenderer {
                 .stroke_path(&path, &Self::paint(color), &stroke, Transform::identity(), None);
         }
     }
+
+    fn fill_text(&mut self, x: f32, y: f32, size: f32, text: &str, color: [f32; 4], align: TextAlign) {
+        let font = self.font.clone(); // cheap (wraps parsed refs) — detaches the borrow from self.
+        let scale = PxScale::from(size);
+        let scaled = font.as_scaled(scale);
+
+        let width: f32 = text.chars().map(|c| scaled.h_advance(font.glyph_id(c))).sum();
+        let mut pen_x = match align {
+            TextAlign::Left => x,
+            TextAlign::Center => x - width * 0.5,
+            TextAlign::Right => x - width,
+        };
+
+        let pw = self.pixmap.width() as i32;
+        let ph = self.pixmap.height() as i32;
+        let data = self.pixmap.data_mut(); // premultiplied RGBA8
+
+        for ch in text.chars() {
+            let gid = font.glyph_id(ch);
+            let advance = scaled.h_advance(gid);
+            let glyph = gid.with_scale_and_position(scale, ab_glyph::point(pen_x, y));
+            if let Some(outline) = font.outline_glyph(glyph) {
+                let bounds = outline.px_bounds();
+                outline.draw(|gx, gy, cov| {
+                    let px = bounds.min.x as i32 + gx as i32;
+                    let py = bounds.min.y as i32 + gy as i32;
+                    if px < 0 || py < 0 || px >= pw || py >= ph {
+                        return;
+                    }
+                    blend_premul(data, ((py * pw + px) * 4) as usize, color, cov);
+                });
+            }
+            pen_x += advance;
+        }
+    }
+}
+
+/// Source-over blend of a straight-alpha `color` at coverage `cov` into the
+/// premultiplied-RGBA8 `data` at byte offset `i`.
+fn blend_premul(data: &mut [u8], i: usize, color: [f32; 4], cov: f32) {
+    let a = (color[3] * cov).clamp(0.0, 1.0);
+    if a <= 0.0 {
+        return;
+    }
+    let inv = 1.0 - a;
+    for c in 0..3 {
+        let s = color[c] * a; // premultiplied source channel
+        let d = data[i + c] as f32 / 255.0;
+        data[i + c] = ((s + d * inv) * 255.0).round().clamp(0.0, 255.0) as u8;
+    }
+    let da = data[i + 3] as f32 / 255.0;
+    data[i + 3] = ((a + da * inv) * 255.0).round().clamp(0.0, 255.0) as u8;
 }
 
 #[cfg(test)]
