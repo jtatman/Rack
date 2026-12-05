@@ -5,7 +5,7 @@
 use microrack_dsp::MidiMessage;
 use microrack_engine::{Cable, Engine, Graph, ModuleId};
 use microrack_modules::{
-    new_queue, Clock, Env, Lfo, MidiQueue, MidiToCv, Mix, Quantize, Random, Vca, Vcf, Vco,
+    new_queue, Clock, CvToMidi, Env, Lfo, MidiQueue, MidiToCv, Mix, Quantize, Random, Vca, Vcf, Vco,
 };
 
 /// A ready-to-run patch plus which output port is the master out.
@@ -117,12 +117,18 @@ impl Default for GenerativeControls {
     }
 }
 
-/// As [`generative_patch_seeded`], but with explicit live controls applied.
-pub fn generative_patch_controlled(
-    sample_rate: f32,
-    seed: u64,
-    controls: GenerativeControls,
-) -> Patch {
+/// The module ids a caller needs to tap into the generative graph: the clock
+/// (note timing), the quantizer (melodic pitch) and the VCA (audio master out).
+struct GenIds {
+    clk: ModuleId,
+    quant: ModuleId,
+    vca: ModuleId,
+}
+
+/// Build the generative `clock → random → quantize → VCO → VCF → VCA` graph
+/// shared by the audio and MIDI-out patches. Returns the unstarted [`Graph`] plus
+/// the [`GenIds`] tap points.
+fn build_generative_graph(seed: u64, controls: GenerativeControls) -> (Graph, GenIds) {
     // Mix the whole seed (splitmix-style) so any change perturbs both sources,
     // even tiny seeds whose halves would otherwise coincide.
     let s = seed.wrapping_mul(0x9E37_79B9_7F4A_7C15);
@@ -216,14 +222,67 @@ pub fn generative_patch_controlled(
         in_port: Vca::CV,
     });
 
+    (g, GenIds { clk, quant, vca })
+}
+
+/// As [`generative_patch_seeded`], but with explicit live controls applied.
+pub fn generative_patch_controlled(
+    sample_rate: f32,
+    seed: u64,
+    controls: GenerativeControls,
+) -> Patch {
+    let (g, ids) = build_generative_graph(seed, controls);
     let mut engine = Engine::new(g, 1);
     engine.set_sample_rate(sample_rate);
 
     Patch {
         engine,
-        out_module: vca,
+        out_module: ids.vca,
         out_port: Vca::OUT,
     }
+}
+
+/// The generative black box wired to **drive an external synth over MIDI**: the
+/// same `clock → random → quantize → voice` chain, with a [`CvToMidi`] sink
+/// tapping the quantized melody pitch and the clock gate. The engine still renders
+/// its own audio (via the returned [`Patch`]), but the shared queue now carries the
+/// NoteOn/NoteOff stream for a backend to send out a hardware MIDI port.
+pub fn generative_midi_patch(
+    sample_rate: f32,
+    seed: u64,
+    controls: GenerativeControls,
+) -> (Patch, MidiQueue) {
+    let (mut g, ids) = build_generative_graph(seed, controls);
+
+    let sink = CvToMidi::new();
+    let queue = sink.queue();
+    let sink_id = g.add_module(Box::new(sink));
+
+    // Tap the quantized (in-key) melody pitch and the clock gate into the sink.
+    g.add_cable(Cable {
+        out_module: ids.quant,
+        out_port: Quantize::OUT,
+        in_module: sink_id,
+        in_port: CvToMidi::PITCH,
+    });
+    g.add_cable(Cable {
+        out_module: ids.clk,
+        out_port: Clock::GATE,
+        in_module: sink_id,
+        in_port: CvToMidi::GATE,
+    });
+
+    let mut engine = Engine::new(g, 1);
+    engine.set_sample_rate(sample_rate);
+
+    (
+        Patch {
+            engine,
+            out_module: ids.vca,
+            out_port: Vca::OUT,
+        },
+        queue,
+    )
 }
 
 /// A MIDI-playable monosynth: `MidiToCv` → VCO → VCF → VCA, enveloped by the
@@ -413,23 +472,80 @@ pub fn write_wav(path: &str, samples: &[f32], sample_rate: u32) -> std::io::Resu
     Ok(())
 }
 
-/// Open the first available MIDI input port and push parsed messages into `queue`.
-/// Keep the returned connection alive to keep receiving. Built with
-/// `--features midi` (pulls `midir`; on Linux that's ALSA — and anything bridged
-/// to it, e.g. network rtpMIDI via raveloxmidi).
+/// Choose a MIDI input port. With a `filter`, picks the first port whose name
+/// contains it (case-insensitive) — e.g. `"nanoPAD2"` or `"CRAVE"` — and returns
+/// `None` if nothing matches (so we never silently grab the wrong device). With
+/// no filter, skips the ALSA "Midi Through" loopback and takes the first real
+/// device, falling back to the very first port if that's all there is.
+/// Choose a port index from a list of port names (shared by the MIDI in and out
+/// paths). With a `filter`, picks the first name containing it (case-insensitive),
+/// or `None` if nothing matches — so we never silently grab the wrong device. An
+/// empty/whitespace filter means "no filter": skip the ALSA "Midi Through"
+/// loopback and take the first real device, falling back to the first port.
+fn pick_port_index(names: &[String], filter: Option<&str>) -> Option<usize> {
+    if let Some(f) = filter.filter(|f| !f.trim().is_empty()) {
+        let f = f.trim().to_lowercase();
+        return names.iter().position(|n| n.to_lowercase().contains(&f));
+    }
+    names
+        .iter()
+        .position(|n| !n.to_lowercase().contains("through"))
+        .or(if names.is_empty() { None } else { Some(0) })
+}
+
 #[cfg(feature = "midi")]
-pub fn open_midi_input(queue: MidiQueue) -> Option<midir::MidiInputConnection<()>> {
+fn pick_midi_port(
+    input: &midir::MidiInput,
+    ports: &[midir::MidiInputPort],
+    filter: Option<&str>,
+) -> Option<midir::MidiInputPort> {
+    let names: Vec<String> = ports
+        .iter()
+        .map(|p| input.port_name(p).unwrap_or_default())
+        .collect();
+    pick_port_index(&names, filter).map(|i| ports[i].clone())
+}
+
+/// List the available MIDI input ports to stderr (a runtime diagnostic).
+#[cfg(feature = "midi")]
+fn list_midi_ports(input: &midir::MidiInput, ports: &[midir::MidiInputPort]) {
+    eprintln!("available MIDI inputs ({}):", ports.len());
+    for p in ports {
+        eprintln!("  - {}", input.port_name(p).unwrap_or_else(|_| "?".into()));
+    }
+}
+
+/// Open a MIDI input port (see [`pick_midi_port`] for `filter`) and push parsed
+/// messages into `queue`. Keep the returned connection alive to keep receiving.
+/// Built with `--features midi` (pulls `midir`; on Linux that's ALSA — and
+/// anything bridged to it, e.g. network rtpMIDI via raveloxmidi).
+#[cfg(feature = "midi")]
+pub fn open_midi_input(
+    queue: MidiQueue,
+    filter: Option<&str>,
+) -> Option<midir::MidiInputConnection<()>> {
     use midir::{Ignore, MidiInput};
 
     let mut input = MidiInput::new("microrack").ok()?;
     input.ignore(Ignore::None);
     let ports = input.ports();
-    let port = ports.first()?;
-    let name = input.port_name(port).unwrap_or_else(|_| "?".to_string());
+    if ports.is_empty() {
+        eprintln!("no MIDI input ports found");
+        return None;
+    }
+    list_midi_ports(&input, &ports);
+    let port = match pick_midi_port(&input, &ports, filter) {
+        Some(p) => p,
+        None => {
+            eprintln!("no MIDI input port matching {filter:?}");
+            return None;
+        }
+    };
+    let name = input.port_name(&port).unwrap_or_else(|_| "?".to_string());
     eprintln!("MIDI input port: {name}");
     input
         .connect(
-            port,
+            &port,
             "microrack-in",
             move |_stamp, bytes, _| {
                 if let Some(msg) = MidiMessage::from_bytes(bytes) {
@@ -443,12 +559,179 @@ pub fn open_midi_input(queue: MidiQueue) -> Option<midir::MidiInputConnection<()
         .ok()
 }
 
+/// Open a MIDI **output** connection to the first port matching `filter` (same
+/// selection rule as the input: an empty filter skips "Midi Through" and takes the
+/// first real device). Send bytes with `conn.send(&msg.to_bytes())`.
+#[cfg(feature = "midi")]
+pub fn open_midi_output(filter: Option<&str>) -> Option<midir::MidiOutputConnection> {
+    use midir::MidiOutput;
+
+    let output = MidiOutput::new("microrack").ok()?;
+    let ports = output.ports();
+    if ports.is_empty() {
+        eprintln!("no MIDI output ports found");
+        return None;
+    }
+    let names: Vec<String> = ports
+        .iter()
+        .map(|p| output.port_name(p).unwrap_or_default())
+        .collect();
+    eprintln!("available MIDI outputs ({}):", names.len());
+    for n in &names {
+        eprintln!("  - {n}");
+    }
+    let idx = match pick_port_index(&names, filter) {
+        Some(i) => i,
+        None => {
+            eprintln!("no MIDI output port matching {filter:?}");
+            return None;
+        }
+    };
+    eprintln!("MIDI output port: {}", names[idx]);
+    output.connect(&ports[idx], "microrack-out").ok()
+}
+
+/// Run the generative engine in real time and **send its melody out a hardware
+/// MIDI port** — microrack playing an external synth (e.g. a Crave). Picks the
+/// output with `out_filter` (empty = first non-"through" device). Advances the
+/// engine block-by-block, pacing to wall-clock, draining the note queue to the
+/// port, and finally sends NoteOff for anything still sounding so nothing hangs.
+#[cfg(feature = "midi")]
+pub fn send_generative_midi(seconds: f32, out_filter: Option<&str>, seed: u64, scale: usize) {
+    let sample_rate = 44_100.0_f32;
+    let controls = GenerativeControls {
+        scale,
+        ..GenerativeControls::default()
+    };
+    let (mut patch, out_queue) = generative_midi_patch(sample_rate, seed, controls);
+
+    let mut conn = match open_midi_output(out_filter) {
+        Some(c) => c,
+        None => {
+            eprintln!("no MIDI output; nothing to drive");
+            return;
+        }
+    };
+    eprintln!("driving MIDI out for {seconds}s (seed {seed}, scale {scale})...");
+
+    let block = 64usize;
+    let block_dt = std::time::Duration::from_secs_f32(block as f32 / sample_rate);
+    let total_blocks = ((seconds * sample_rate) / block as f32).ceil() as u64;
+    let mut next = std::time::Instant::now();
+    let mut active: Vec<u8> = Vec::new(); // notes currently sounding, for cleanup
+
+    for _ in 0..total_blocks {
+        for _ in 0..block {
+            patch.next_sample();
+        }
+        // Drain under the lock, then send without holding it.
+        let msgs: Vec<MidiMessage> = match out_queue.lock() {
+            Ok(mut q) => q.drain(..).collect(),
+            Err(_) => Vec::new(),
+        };
+        for msg in msgs {
+            match msg {
+                MidiMessage::NoteOn { note, .. } => {
+                    if !active.contains(&note) {
+                        active.push(note);
+                    }
+                }
+                MidiMessage::NoteOff { note } => active.retain(|&n| n != note),
+                _ => {}
+            }
+            let _ = conn.send(&msg.to_bytes());
+        }
+
+        next += block_dt;
+        let now = std::time::Instant::now();
+        if next > now {
+            std::thread::sleep(next - now);
+        } else {
+            next = now; // fell behind; don't try to catch up in a burst
+        }
+    }
+
+    // All-notes-off so nothing is left hanging on the external synth.
+    for note in active {
+        let _ = conn.send(&MidiMessage::NoteOff { note }.to_bytes());
+    }
+    eprintln!("done.");
+}
+
+/// Open a MIDI input and print every incoming message to stderr for `seconds` —
+/// a hardware diagnostic that proves the device → midir path independently of
+/// audio. Decodes note-on/off where possible; always shows the raw bytes.
+#[cfg(feature = "midi")]
+pub fn monitor_midi(filter: Option<&str>, seconds: f32) {
+    use midir::{Ignore, MidiInput};
+    use std::sync::atomic::{AtomicU64, Ordering};
+    use std::sync::Arc;
+
+    let mut input = match MidiInput::new("microrack-mon") {
+        Ok(i) => i,
+        Err(e) => {
+            eprintln!("no MIDI available: {e}");
+            return;
+        }
+    };
+    input.ignore(Ignore::None);
+    let ports = input.ports();
+    if ports.is_empty() {
+        eprintln!("no MIDI input ports found");
+        return;
+    }
+    list_midi_ports(&input, &ports);
+    let port = match pick_midi_port(&input, &ports, filter) {
+        Some(p) => p,
+        None => {
+            eprintln!("no MIDI input port matching {filter:?}");
+            return;
+        }
+    };
+    let name = input.port_name(&port).unwrap_or_else(|_| "?".to_string());
+    eprintln!("monitoring: {name}  — play the device for {seconds}s");
+
+    let notes = Arc::new(AtomicU64::new(0));
+    let clock = Arc::new(AtomicU64::new(0));
+    let (n, k) = (notes.clone(), clock.clone());
+    let _conn = match input.connect(
+        &port,
+        "microrack-mon",
+        move |stamp, bytes, _| {
+            // Suppress single-byte real-time messages (clock 0xF8 … reset 0xFF) in the
+            // log — they'd bury note events — but still count them.
+            if bytes.len() == 1 && bytes[0] >= 0xF8 {
+                k.fetch_add(1, Ordering::Relaxed);
+                return;
+            }
+            n.fetch_add(1, Ordering::Relaxed);
+            let decoded = MidiMessage::from_bytes(bytes);
+            eprintln!("  t={stamp:<10} bytes={bytes:02x?}  -> {decoded:?}");
+        },
+        (),
+    ) {
+        Ok(conn) => conn,
+        Err(e) => {
+            eprintln!("failed to connect MIDI input: {e}");
+            return;
+        }
+    };
+    std::thread::sleep(std::time::Duration::from_secs_f32(seconds));
+    eprintln!(
+        "received {} note/CC message(s), {} real-time (clock/etc.)",
+        notes.load(Ordering::Relaxed),
+        clock.load(Ordering::Relaxed)
+    );
+}
+
 /// Live audio output via cpal: run the patch in the device callback. Built only
 /// with `--features live` (pulls cpal + the platform audio backend). With
 /// `--features midi` too, it opens a MIDI input and plays the MIDI patch;
-/// otherwise it plays the generative black box.
+/// otherwise it plays the generative black box. `midi_filter` selects the input
+/// port by name substring (see [`pick_midi_port`]); ignored without `midi`.
 #[cfg(feature = "live")]
-pub fn play(sample_rate: f32, seconds: f32) {
+#[cfg_attr(not(feature = "midi"), allow(unused_variables))]
+pub fn play(sample_rate: f32, seconds: f32, midi_filter: Option<&str>) {
     use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
 
     let host = cpal::default_host();
@@ -491,7 +774,7 @@ pub fn play(sample_rate: f32, seconds: f32) {
     #[cfg(feature = "midi")]
     let (mut patch, _midi_conn) = {
         let (patch, queue) = poly_midi_patch(stream_sr, 8);
-        let conn = open_midi_input(queue);
+        let conn = open_midi_input(queue, midi_filter);
         if conn.is_some() {
             eprintln!("MIDI connected — play your controller");
         } else {
@@ -587,5 +870,64 @@ mod tests {
         // 44-byte header + 5 samples * 2 bytes = 54 bytes.
         assert_eq!(meta.len(), 44 + samples.len() as u64 * 2);
         let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn port_filter_matches_by_substring_case_insensitively() {
+        let names = vec![
+            "Midi Through:Midi Through Port-0".to_string(),
+            "CRAVE:CRAVE MIDI 1".to_string(),
+            "nanoPAD2:nanoPAD2 _ CTRL".to_string(),
+        ];
+        assert_eq!(pick_port_index(&names, Some("crave")), Some(1));
+        assert_eq!(pick_port_index(&names, Some("nanoPAD2")), Some(2));
+        assert_eq!(pick_port_index(&names, Some("nope")), None);
+    }
+
+    #[test]
+    fn empty_filter_skips_midi_through() {
+        let names = vec![
+            "Midi Through:Midi Through Port-0".to_string(),
+            "CRAVE:CRAVE MIDI 1".to_string(),
+        ];
+        // Empty/whitespace filter = "no filter": take the first real device.
+        assert_eq!(pick_port_index(&names, None), Some(1));
+        assert_eq!(pick_port_index(&names, Some("")), Some(1));
+        assert_eq!(pick_port_index(&names, Some("   ")), Some(1));
+        // If every port is a Through loopback, fall back to the first.
+        let only_through = vec!["Midi Through:Port-0".to_string()];
+        assert_eq!(pick_port_index(&only_through, None), Some(0));
+        assert_eq!(pick_port_index(&[], None), None);
+    }
+
+    #[test]
+    fn generative_midi_patch_emits_notes() {
+        let sr = 44100.0;
+        let (mut patch, queue) = generative_midi_patch(sr, 1, GenerativeControls::default());
+        // Run two seconds of engine time; the clock should fire several notes.
+        for _ in 0..(sr as usize * 2) {
+            patch.next_sample();
+        }
+        let msgs: Vec<MidiMessage> = queue.lock().unwrap().drain(..).collect();
+        let note_ons = msgs
+            .iter()
+            .filter(|m| matches!(m, MidiMessage::NoteOn { .. }))
+            .count();
+        let note_offs = msgs
+            .iter()
+            .filter(|m| matches!(m, MidiMessage::NoteOff { .. }))
+            .count();
+        assert!(note_ons >= 2, "expected several notes in 2s, got {note_ons}");
+        // Every note that started should also have stopped (no hung notes).
+        assert!(
+            note_offs >= note_ons - 1,
+            "note-ons {note_ons} should be matched by note-offs {note_offs}"
+        );
+        // Emitted notes must be valid MIDI pitches.
+        for m in &msgs {
+            if let MidiMessage::NoteOn { note, .. } = m {
+                assert!(*note <= 127);
+            }
+        }
     }
 }

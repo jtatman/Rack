@@ -44,6 +44,27 @@ impl MidiMessage {
             _ => None,
         }
     }
+
+    /// Serialise to raw MIDI bytes on channel 0 — the inverse of
+    /// [`from_bytes`](MidiMessage::from_bytes) for the messages we emit. This is
+    /// what lets microrack *drive* an external synth (MIDI OUT). A `NoteOff`
+    /// sends the conventional release velocity 64 (0x40), which `from_bytes`
+    /// discards on the way back in.
+    pub fn to_bytes(&self) -> Vec<u8> {
+        match *self {
+            MidiMessage::NoteOn { note, velocity } => {
+                vec![0x90, note & 0x7F, velocity & 0x7F]
+            }
+            MidiMessage::NoteOff { note } => vec![0x80, note & 0x7F, 0x40],
+            MidiMessage::ControlChange { controller, value } => {
+                vec![0xB0, controller & 0x7F, value & 0x7F]
+            }
+            MidiMessage::PitchBend { value } => {
+                let v = (value as i32 + 8192).clamp(0, 16383) as u16;
+                vec![0xE0, (v & 0x7F) as u8, ((v >> 7) & 0x7F) as u8]
+            }
+        }
+    }
 }
 
 /// Monophonic, last-note-priority voice. Feed it messages; read its CV state.
@@ -294,5 +315,43 @@ mod tests {
         // Releasing the middle note frees exactly its voice.
         v.process(&MidiMessage::NoteOff { note: 64 });
         assert_eq!((0..4).filter(|&c| v.gate(c)).count(), 2);
+    }
+}
+
+#[cfg(test)]
+mod byte_tests {
+    use super::*;
+
+    #[test]
+    fn messages_round_trip_through_bytes() {
+        for msg in [
+            MidiMessage::NoteOn { note: 60, velocity: 100 },
+            MidiMessage::NoteOn { note: 0, velocity: 1 },
+            MidiMessage::NoteOn { note: 127, velocity: 127 },
+            MidiMessage::ControlChange { controller: 1, value: 64 },
+            MidiMessage::PitchBend { value: 0 },
+            MidiMessage::PitchBend { value: 8191 },
+            MidiMessage::PitchBend { value: -8192 },
+        ] {
+            assert_eq!(MidiMessage::from_bytes(&msg.to_bytes()), Some(msg), "{msg:?}");
+        }
+    }
+
+    #[test]
+    fn note_off_round_trips_dropping_release_velocity() {
+        let bytes = MidiMessage::NoteOff { note: 48 }.to_bytes();
+        assert_eq!(bytes, vec![0x80, 48, 0x40]);
+        assert_eq!(
+            MidiMessage::from_bytes(&bytes),
+            Some(MidiMessage::NoteOff { note: 48 })
+        );
+    }
+
+    #[test]
+    fn note_on_bytes_are_status_note_velocity() {
+        assert_eq!(
+            MidiMessage::NoteOn { note: 69, velocity: 100 }.to_bytes(),
+            vec![0x90, 69, 100]
+        );
     }
 }

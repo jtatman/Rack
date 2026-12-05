@@ -79,23 +79,61 @@ fn main() {
         }
         "play" => {
             let seconds: f32 = args.get(2).and_then(|s| s.parse().ok()).unwrap_or(10.0);
+            // Optional 3rd arg: MIDI input port name substring (e.g. "nanoPAD2", "CRAVE").
+            let midi_filter = args.get(3).map(String::as_str);
             #[cfg(feature = "live")]
             {
-                microrack_app::play(sample_rate, seconds);
+                microrack_app::play(sample_rate, seconds, midi_filter);
             }
             #[cfg(not(feature = "live"))]
             {
-                let _ = seconds;
+                let _ = (seconds, midi_filter);
                 eprintln!(
                     "built without live audio. Rebuild with `--features live`, \
                      or render a file:  microrack render out.wav"
                 );
             }
         }
+        "midimon" => {
+            // microrack midimon [port-substring] [seconds] — print incoming MIDI.
+            let filter = args.get(2).map(String::as_str);
+            let seconds: f32 = args.get(3).and_then(|s| s.parse().ok()).unwrap_or(10.0);
+            #[cfg(feature = "midi")]
+            {
+                microrack_app::monitor_midi(filter, seconds);
+            }
+            #[cfg(not(feature = "midi"))]
+            {
+                let _ = (filter, seconds);
+                eprintln!("built without MIDI. Rebuild with `--features midi`.");
+            }
+        }
+        "midiout" => {
+            // microrack midiout [out-port] [secs] [seed] [scale] — the generative
+            // engine plays an external synth over a hardware MIDI OUT port.
+            let out_port = args.get(2).map(String::as_str);
+            let seconds: f32 = args.get(3).and_then(|s| s.parse().ok()).unwrap_or(20.0);
+            let seed: u64 = args
+                .get(4)
+                .and_then(|s| s.parse().ok())
+                .unwrap_or_else(microrack_app::entropy_seed);
+            // Scale: 0=chromatic 1=major 2=minor 3=min-pent 4=maj-pent.
+            let scale: usize = args.get(5).and_then(|s| s.parse().ok()).unwrap_or(3);
+            #[cfg(feature = "midi")]
+            {
+                microrack_app::send_generative_midi(seconds, out_port, seed, scale);
+            }
+            #[cfg(not(feature = "midi"))]
+            {
+                let _ = (out_port, seconds, seed, scale);
+                eprintln!("built without MIDI. Rebuild with `--features midi`.");
+            }
+        }
         _ => {
             eprintln!(
                 "usage: microrack [render | generate | midi | poly <out.wav> [secs] \
-                 | play [secs]]"
+                 | play [secs] [midi-port] | midimon [midi-port] [secs] \
+                 | midiout [out-port] [secs] [seed] [scale]]"
             );
             std::process::exit(2);
         }

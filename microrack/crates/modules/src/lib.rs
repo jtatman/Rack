@@ -6,6 +6,7 @@
 //! owns per-voice dsp state and maps CV ports to it in `process`.
 
 pub mod clock;
+pub mod cv_to_midi;
 pub mod env;
 pub mod lfo;
 pub mod midi_to_cv;
@@ -17,6 +18,7 @@ pub mod vcf;
 pub mod vco;
 
 pub use clock::Clock;
+pub use cv_to_midi::CvToMidi;
 pub use env::Env;
 pub use lfo::Lfo;
 pub use midi_to_cv::{new_queue, MidiQueue, MidiToCv};
