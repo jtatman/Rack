@@ -129,11 +129,32 @@ fn main() {
                 eprintln!("built without MIDI. Rebuild with `--features midi`.");
             }
         }
+        "run" => {
+            // microrack run [audio|midi] [out-port] — the long-running black box,
+            // the boot/daemon entry point. Reads MICRORACK_* env for config;
+            // optional args override the mode and the MIDI-out port.
+            #[cfg(feature = "live")]
+            {
+                let mut config = microrack_app::RunConfig::from_env();
+                if let Some(m) = args.get(2).and_then(|s| microrack_app::RunMode::parse(s)) {
+                    config.mode = m;
+                }
+                if let Some(p) = args.get(3) {
+                    config.midi_port = Some(p.clone());
+                }
+                microrack_app::run(config);
+            }
+            #[cfg(not(feature = "live"))]
+            {
+                eprintln!("built without live audio. Rebuild with `--features \"live midi\"`.");
+            }
+        }
         _ => {
             eprintln!(
                 "usage: microrack [render | generate | midi | poly <out.wav> [secs] \
                  | play [secs] [midi-port] | midimon [midi-port] [secs] \
-                 | midiout [out-port] [secs] [seed] [scale]]"
+                 | midiout [out-port] [secs] [seed] [scale] \
+                 | run [audio|midi] [out-port]]"
             );
             std::process::exit(2);
         }

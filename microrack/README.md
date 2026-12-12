@@ -155,6 +155,8 @@ cargo run -p microrack-app -- poly out.wav 6               # a polyphonic chord 
 cargo run -p microrack-app -- render out.wav 5             # the simpler VCO→filter demo
 cargo run -p microrack-app --features live -- play 10      # live: the black box
 cargo run -p microrack-app --features live,midi -- play 60 # live: play it from a controller
+cargo run -p microrack-app --features live,midi -- run     # the black box, forever (boot/daemon)
+cargo run -p microrack-app --features live,midi -- run midi CRAVE  # ...driving an external synth
 cargo run -p microrack-gui -- rack rack.png               # render the whole generative rack to a PNG
 cargo run -p microrack-gui -- screenshot ui.png           # render a single module panel + scope
 cargo run -p microrack-gui --features gl -- run            # the femtovg GL window (needs a GPU)
@@ -164,6 +166,36 @@ cargo run -p microrack-gui --features gl -- run            # the femtovg GL wind
 `--features midi` adds midir for input). Both fail gracefully when no audio/MIDI
 device is present, so they're safe to try anywhere. On the Pi, network rtpMIDI via
 `raveloxmidi` shows up as an ALSA port, so the same `--features midi` path receives it.
+
+## Run on boot (the Pi black box)
+
+`run` is the long-running daemon form: it plays the generative black box
+**forever**, and shuts down cleanly on `SIGINT`/`SIGTERM` (so `systemctl stop`
+never leaves a MIDI note hanging). It's configured from the environment, so the
+service can be retuned without a rebuild:
+
+| Variable | Meaning | Default |
+|---|---|---|
+| `MICRORACK_MODE` | `audio` (out the Pi's output) or `midi` (drive an external synth) | `audio` |
+| `MICRORACK_SCALE` | 0=chromatic 1=major 2=minor 3=min-pent 4=maj-pent | min-pent |
+| `MICRORACK_ROOT` | root note, 0=C .. 11=B | 0 |
+| `MICRORACK_RATE` | clock rate in Hz | 3.0 |
+| `MICRORACK_SEED` | fixed seed for a repeatable evolution | fresh each boot |
+| `MICRORACK_MIDI_PORT` | MIDI-out port substring (`midi` mode) | first real port |
+
+Install it as a per-user service (no root needed to run it):
+
+```bash
+cd ~/microrack
+cargo build --release --features "live midi"
+deploy/install-pi.sh
+```
+
+That enables `microrack.service`, which starts on login. For true **power-on**
+start (before any login), run once: `sudo loginctl enable-linger $USER`. Edit
+`~/.config/systemd/user/microrack.service` to change mode/scale/etc., then
+`systemctl --user daemon-reload && systemctl --user restart microrack`. Follow
+it with `journalctl --user -u microrack -f`.
 
 ## Next steps toward a running clone
 

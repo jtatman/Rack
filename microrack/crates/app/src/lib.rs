@@ -724,22 +724,19 @@ pub fn monitor_midi(filter: Option<&str>, seconds: f32) {
     );
 }
 
-/// Live audio output via cpal: run the patch in the device callback. Built only
-/// with `--features live` (pulls cpal + the platform audio backend). With
-/// `--features midi` too, it opens a MIDI input and plays the MIDI patch;
-/// otherwise it plays the generative black box. `midi_filter` selects the input
-/// port by name substring (see [`pick_midi_port`]); ignored without `midi`.
+/// Select an output device and a stream config at (or near) `sample_rate`,
+/// printing what it picked. Shared by [`play`] and [`run`]. Returns `None`
+/// (after an explanatory message) when there is no usable audio hardware.
 #[cfg(feature = "live")]
-#[cfg_attr(not(feature = "midi"), allow(unused_variables))]
-pub fn play(sample_rate: f32, seconds: f32, midi_filter: Option<&str>) {
-    use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
+fn open_audio_output(sample_rate: f32) -> Option<(cpal::Device, cpal::SupportedStreamConfig)> {
+    use cpal::traits::{DeviceTrait, HostTrait};
 
     let host = cpal::default_host();
     let device = match host.default_output_device() {
         Some(d) => d,
         None => {
             eprintln!("no audio output device available; render to a file instead: microrack render out.wav");
-            return;
+            return None;
         }
     };
     eprintln!("output device: {}", device.name().unwrap_or_default());
@@ -752,7 +749,7 @@ pub fn play(sample_rate: f32, seconds: f32, midi_filter: Option<&str>) {
                 "no usable audio output here ({e}). This needs real audio hardware \
                  (e.g. the Pi); on this machine use:  microrack render out.wav"
             );
-            return;
+            return None;
         }
     };
     if let Ok(supported) = device.supported_output_configs() {
@@ -765,6 +762,23 @@ pub fn play(sample_rate: f32, seconds: f32, midi_filter: Option<&str>) {
             }
         }
     }
+    Some((device, config))
+}
+
+/// Live audio output via cpal: run the patch in the device callback. Built only
+/// with `--features live` (pulls cpal + the platform audio backend). With
+/// `--features midi` too, it opens a MIDI input and plays the MIDI patch;
+/// otherwise it plays the generative black box. `midi_filter` selects the input
+/// port by name substring (see [`pick_midi_port`]); ignored without `midi`.
+#[cfg(feature = "live")]
+#[cfg_attr(not(feature = "midi"), allow(unused_variables))]
+pub fn play(sample_rate: f32, seconds: f32, midi_filter: Option<&str>) {
+    use cpal::traits::{DeviceTrait, StreamTrait};
+
+    let (device, config) = match open_audio_output(sample_rate) {
+        Some(x) => x,
+        None => return,
+    };
     let stream_sr = config.sample_rate().0 as f32;
     let channels = config.channels() as usize;
     eprintln!("stream: {stream_sr} Hz, {channels} ch");
@@ -812,6 +826,222 @@ pub fn play(sample_rate: f32, seconds: f32, midi_filter: Option<&str>) {
     }
     eprintln!("playing for {seconds}s...");
     std::thread::sleep(std::time::Duration::from_secs_f32(seconds));
+}
+
+/// What the long-running [`run`] daemon does when it starts.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RunMode {
+    /// Generative black box through the Pi's own audio output (the default).
+    Audio,
+    /// Generative black box driving an external synth over a hardware MIDI OUT port.
+    MidiOut,
+}
+
+impl RunMode {
+    /// Parse a mode name, case/whitespace-insensitively: `audio`, or
+    /// `midi`/`midiout`/`midi-out`. Unknown names return `None`.
+    pub fn parse(s: &str) -> Option<RunMode> {
+        match s.trim().to_ascii_lowercase().as_str() {
+            "audio" => Some(RunMode::Audio),
+            "midi" | "midiout" | "midi-out" | "midi_out" => Some(RunMode::MidiOut),
+            _ => None,
+        }
+    }
+}
+
+/// Configuration for the [`run`] daemon. Built from the environment with
+/// [`RunConfig::from_env`] so the systemd unit can set it without a rebuild;
+/// the CLI may then override the mode and MIDI port.
+#[derive(Clone, Debug)]
+pub struct RunConfig {
+    pub mode: RunMode,
+    pub controls: GenerativeControls,
+    pub seed: u64,
+    /// MIDI-out port substring (MidiOut mode only). `None` = first real port.
+    pub midi_port: Option<String>,
+}
+
+impl RunConfig {
+    /// Read configuration from `MICRORACK_*` environment variables, falling back
+    /// to sensible defaults (audio mode, an entropy seed, the default scale/root/
+    /// rate). Empty or unparseable values are treated as unset.
+    pub fn from_env() -> RunConfig {
+        let env = |k: &str| std::env::var(k).ok().filter(|s| !s.trim().is_empty());
+
+        let mode = env("MICRORACK_MODE")
+            .and_then(|s| RunMode::parse(&s))
+            .unwrap_or(RunMode::Audio);
+        let seed = env("MICRORACK_SEED")
+            .and_then(|s| s.trim().parse::<u64>().ok())
+            .unwrap_or_else(entropy_seed);
+
+        let mut controls = GenerativeControls::default();
+        if let Some(v) = env("MICRORACK_RATE").and_then(|s| s.trim().parse::<f32>().ok()) {
+            if v > 0.0 {
+                controls.clock_rate = v;
+            }
+        }
+        if let Some(v) = env("MICRORACK_ROOT").and_then(|s| s.trim().parse::<u8>().ok()) {
+            controls.root = v % 12;
+        }
+        if let Some(v) = env("MICRORACK_SCALE").and_then(|s| s.trim().parse::<usize>().ok()) {
+            controls.scale = v;
+        }
+
+        RunConfig {
+            mode,
+            controls,
+            seed,
+            midi_port: env("MICRORACK_MIDI_PORT"),
+        }
+    }
+}
+
+/// The boot/daemon entry point: build the generative black box and play it
+/// **indefinitely**, until SIGINT/SIGTERM (so `systemctl stop` is clean). In
+/// [`RunMode::MidiOut`] it drives an external synth instead of the Pi's audio and
+/// sends all-notes-off on shutdown so nothing hangs. This is what the systemd
+/// service launches.
+#[cfg(feature = "live")]
+pub fn run(config: RunConfig) {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::Arc;
+
+    let running = Arc::new(AtomicBool::new(true));
+    {
+        let r = Arc::clone(&running);
+        if let Err(e) = ctrlc::set_handler(move || r.store(false, Ordering::SeqCst)) {
+            eprintln!("warning: could not install signal handler ({e}); stop may be abrupt");
+        }
+    }
+
+    match config.mode {
+        RunMode::Audio => run_audio(&running, &config),
+        #[cfg(feature = "midi")]
+        RunMode::MidiOut => run_midi_out(&running, &config),
+        #[cfg(not(feature = "midi"))]
+        RunMode::MidiOut => {
+            eprintln!(
+                "MidiOut mode needs the `midi` feature; built without it — playing audio instead."
+            );
+            run_audio(&running, &config);
+        }
+    }
+}
+
+/// Generative black box out the Pi's audio, until `running` clears.
+#[cfg(feature = "live")]
+fn run_audio(running: &std::sync::atomic::AtomicBool, config: &RunConfig) {
+    use cpal::traits::{DeviceTrait, StreamTrait};
+    use std::sync::atomic::Ordering;
+
+    let sample_rate = 44_100.0_f32;
+    let (device, cfg) = match open_audio_output(sample_rate) {
+        Some(x) => x,
+        None => return,
+    };
+    let stream_sr = cfg.sample_rate().0 as f32;
+    let channels = cfg.channels() as usize;
+    eprintln!("stream: {stream_sr} Hz, {channels} ch");
+
+    let mut patch = generative_patch_controlled(stream_sr, config.seed, config.controls);
+    eprintln!(
+        "microrack: generative black box — seed {}, scale {} — playing (stop to quit).",
+        config.seed, config.controls.scale
+    );
+
+    let err_fn = |e| eprintln!("stream error: {e}");
+    let stream = match device.build_output_stream(
+        &cfg.into(),
+        move |data: &mut [f32], _: &cpal::OutputCallbackInfo| {
+            for frame in data.chunks_mut(channels) {
+                let s = patch.next_sample();
+                for out in frame.iter_mut() {
+                    *out = s;
+                }
+            }
+        },
+        err_fn,
+        None,
+    ) {
+        Ok(s) => s,
+        Err(e) => {
+            eprintln!("failed to build audio stream: {e}");
+            return;
+        }
+    };
+    if let Err(e) = stream.play() {
+        eprintln!("failed to start audio stream: {e}");
+        return;
+    }
+
+    while running.load(Ordering::SeqCst) {
+        std::thread::sleep(std::time::Duration::from_millis(200));
+    }
+    eprintln!("microrack: stopping.");
+}
+
+/// Generative black box driving a hardware MIDI OUT port, until `running` clears;
+/// sends all-notes-off on the way out so nothing hangs on the external synth.
+#[cfg(all(feature = "live", feature = "midi"))]
+fn run_midi_out(running: &std::sync::atomic::AtomicBool, config: &RunConfig) {
+    use std::sync::atomic::Ordering;
+
+    let sample_rate = 44_100.0_f32;
+    let (mut patch, out_queue) = generative_midi_patch(sample_rate, config.seed, config.controls);
+
+    let mut conn = match open_midi_output(config.midi_port.as_deref()) {
+        Some(c) => c,
+        None => {
+            eprintln!("no MIDI output; nothing to drive");
+            return;
+        }
+    };
+    eprintln!(
+        "microrack: driving MIDI out — seed {}, scale {} — (stop to quit).",
+        config.seed, config.controls.scale
+    );
+
+    let block = 64usize;
+    let block_dt = std::time::Duration::from_secs_f32(block as f32 / sample_rate);
+    let mut next = std::time::Instant::now();
+    let mut active: Vec<u8> = Vec::new(); // notes currently sounding, for cleanup
+
+    while running.load(Ordering::SeqCst) {
+        for _ in 0..block {
+            patch.next_sample();
+        }
+        // Drain under the lock, then send without holding it.
+        let msgs: Vec<MidiMessage> = match out_queue.lock() {
+            Ok(mut q) => q.drain(..).collect(),
+            Err(_) => Vec::new(),
+        };
+        for msg in msgs {
+            match msg {
+                MidiMessage::NoteOn { note, .. } => {
+                    if !active.contains(&note) {
+                        active.push(note);
+                    }
+                }
+                MidiMessage::NoteOff { note } => active.retain(|&n| n != note),
+                _ => {}
+            }
+            let _ = conn.send(&msg.to_bytes());
+        }
+
+        next += block_dt;
+        let now = std::time::Instant::now();
+        if next > now {
+            std::thread::sleep(next - now);
+        } else {
+            next = now; // fell behind; don't catch up in a burst
+        }
+    }
+
+    for note in active {
+        let _ = conn.send(&MidiMessage::NoteOff { note }.to_bytes());
+    }
+    eprintln!("microrack: stopping (all notes off).");
 }
 
 #[cfg(test)]
@@ -929,5 +1159,15 @@ mod tests {
                 assert!(*note <= 127);
             }
         }
+    }
+
+    #[test]
+    fn run_mode_parses_names() {
+        assert_eq!(RunMode::parse("audio"), Some(RunMode::Audio));
+        assert_eq!(RunMode::parse("AUDIO"), Some(RunMode::Audio));
+        assert_eq!(RunMode::parse(" midi "), Some(RunMode::MidiOut));
+        assert_eq!(RunMode::parse("midiout"), Some(RunMode::MidiOut));
+        assert_eq!(RunMode::parse("midi-out"), Some(RunMode::MidiOut));
+        assert_eq!(RunMode::parse("nonsense"), None);
     }
 }

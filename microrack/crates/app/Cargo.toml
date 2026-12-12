@@ -20,7 +20,9 @@ microrack-modules = { path = "../modules" }
 # workspace builds/tests offline. Enable with `--features live` / `--features midi`.
 cpal = { version = "0.15.3", optional = true }
 midir = { version = "0.10.1", optional = true }
+# Graceful SIGINT/SIGTERM shutdown for the long-running `run` daemon (boot service).
+ctrlc = { version = "3.4", optional = true, features = ["termination"] }
 
 [features]
-live = ["dep:cpal"]
+live = ["dep:cpal", "dep:ctrlc"]
 midi = ["dep:midir"]
