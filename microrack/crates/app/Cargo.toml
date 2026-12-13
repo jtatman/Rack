@@ -26,3 +26,6 @@ ctrlc = { version = "3.4", optional = true, features = ["termination"] }
 [features]
 live = ["dep:cpal", "dep:ctrlc"]
 midi = ["dep:midir"]
+# The web control surface: a std-only HTTP server (no extra crate), opt-in so the
+# default daemon stays lean and binds no port. Needs `live` to have an engine to drive.
+web = ["live"]

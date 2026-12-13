@@ -31,6 +31,9 @@ Environment=MICRORACK_MODE=audio
 #Environment=MICRORACK_SEED=
 #   MIDI port name substring — out (MODE=midi) or in (poly/mono preset), e.g. CRAVE
 #Environment=MICRORACK_MIDI_PORT=CRAVE
+#   web control surface: a port number, or `on` for 8080 (needs a `web`-feature
+#   build; generative audio only). Reach it at http://<the-pi>:<port>/ on the LAN.
+#Environment=MICRORACK_WEB=8080
 ExecStart=%h/microrack/target/release/microrack run
 # Keep it playing: restart if it ever exits.
 Restart=always

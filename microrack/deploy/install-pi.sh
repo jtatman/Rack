@@ -16,8 +16,8 @@ if [ ! -x "$BIN" ]; then
     echo "microrack release binary not found at:"
     echo "    $BIN"
     echo
-    echo "Build it first (with live audio + MIDI):"
-    echo "    cd ~/microrack && cargo build --release --features \"live midi\""
+    echo "Build it first (live audio + MIDI + web control surface):"
+    echo "    cd ~/microrack && cargo build --release --features \"live midi web\""
     exit 1
 fi
 

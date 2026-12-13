@@ -8,6 +8,11 @@ use microrack_modules::{
     new_queue, Clock, CvToMidi, Env, Lfo, MidiQueue, MidiToCv, Mix, Quantize, Random, Vca, Vcf, Vco,
 };
 
+/// The web control surface (`--features web`): a tiny dependency-free HTTP server
+/// serving knobs/selectors that drive the live engine. See [`web`].
+#[cfg(feature = "web")]
+pub mod web;
+
 /// A ready-to-run patch plus which output port is the master out.
 pub struct Patch {
     pub engine: Engine,
@@ -24,6 +29,23 @@ impl Patch {
             .read_output(self.out_module, self.out_port)
             .get_voltage();
         (v / 5.0).clamp(-1.0, 1.0) // ±5 V audio -> ±1.0
+    }
+
+    /// Apply a live [`Control`] change to the generative `targets`, via the
+    /// engine's live-param path. Safe to call between samples on the audio thread
+    /// (the engine locks the target module internally).
+    pub fn apply_control(&self, targets: &GenTargets, c: Control) {
+        match c {
+            Control::Tempo(hz) => self.engine.set_param(targets.clk, Clock::P_RATE, hz),
+            Control::Root(n) => self
+                .engine
+                .set_param(targets.quant, Quantize::P_ROOT, n as f32),
+            Control::Scale(s) => self
+                .engine
+                .set_param(targets.quant, Quantize::P_SCALE, s as f32),
+            Control::Cutoff(hz) => self.engine.set_param(targets.vcf, Vcf::P_CUTOFF, hz),
+            Control::Resonance(r) => self.engine.set_param(targets.vcf, Vcf::P_RESONANCE, r),
+        }
     }
 }
 
@@ -118,10 +140,12 @@ impl Default for GenerativeControls {
 }
 
 /// The module ids a caller needs to tap into the generative graph: the clock
-/// (note timing), the quantizer (melodic pitch) and the VCA (audio master out).
+/// (note timing), the quantizer (melodic pitch), the filter (timbre) and the
+/// VCA (audio master out).
 struct GenIds {
     clk: ModuleId,
     quant: ModuleId,
+    vcf: ModuleId,
     vca: ModuleId,
 }
 
@@ -222,7 +246,43 @@ fn build_generative_graph(seed: u64, controls: GenerativeControls) -> (Graph, Ge
         in_port: Vca::CV,
     });
 
-    (g, GenIds { clk, quant, vca })
+    (g, GenIds { clk, quant, vcf, vca })
+}
+
+/// Live-controllable module targets inside the generative graph — the handles a
+/// control surface drives through [`Patch::apply_control`]. Returned alongside
+/// the patch by [`generative_patch_live`].
+#[derive(Clone, Copy, Debug)]
+pub struct GenTargets {
+    pub clk: ModuleId,
+    pub quant: ModuleId,
+    pub vcf: ModuleId,
+}
+
+/// One live control change for the generative black box — the vocabulary a
+/// control surface (the web UI, and in time the Android MIDI surface) speaks.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Control {
+    /// Clock rate in Hz (tempo).
+    Tempo(f32),
+    /// Root note, 0 = C .. 11 = B.
+    Root(u8),
+    /// Scale index into `microrack_modules::quantize::SCALES`.
+    Scale(usize),
+    /// Filter base cutoff in Hz (the center the random CV modulates around).
+    Cutoff(f32),
+    /// Filter resonance, 0.0 .. 0.99.
+    Resonance(f32),
+}
+
+/// A thread-safe queue of pending [`Control`] changes — pushed by a control
+/// surface thread, drained and applied on the audio thread (the same pattern as
+/// [`MidiQueue`]). Clone the handle to share it.
+pub type ControlQueue = std::sync::Arc<std::sync::Mutex<std::collections::VecDeque<Control>>>;
+
+/// Create an empty shared control queue.
+pub fn new_control_queue() -> ControlQueue {
+    std::sync::Arc::new(std::sync::Mutex::new(std::collections::VecDeque::new()))
 }
 
 /// As [`generative_patch_seeded`], but with explicit live controls applied.
@@ -231,15 +291,32 @@ pub fn generative_patch_controlled(
     seed: u64,
     controls: GenerativeControls,
 ) -> Patch {
+    generative_patch_live(sample_rate, seed, controls).0
+}
+
+/// As [`generative_patch_controlled`], but also returns the [`GenTargets`] a
+/// control surface drives live (tempo/root/scale/cutoff/resonance).
+pub fn generative_patch_live(
+    sample_rate: f32,
+    seed: u64,
+    controls: GenerativeControls,
+) -> (Patch, GenTargets) {
     let (g, ids) = build_generative_graph(seed, controls);
     let mut engine = Engine::new(g, 1);
     engine.set_sample_rate(sample_rate);
 
-    Patch {
-        engine,
-        out_module: ids.vca,
-        out_port: Vca::OUT,
-    }
+    (
+        Patch {
+            engine,
+            out_module: ids.vca,
+            out_port: Vca::OUT,
+        },
+        GenTargets {
+            clk: ids.clk,
+            quant: ids.quant,
+            vcf: ids.vcf,
+        },
+    )
 }
 
 /// The generative black box wired to **drive an external synth over MIDI**: the
@@ -929,7 +1006,7 @@ impl Preset {
     }
 
     /// Polyphony for a playable preset (1 = mono).
-    fn voices(self) -> usize {
+    pub fn voices(self) -> usize {
         match self {
             Preset::Poly => 8,
             _ => 1,
@@ -971,6 +1048,9 @@ pub struct RunConfig {
     /// MIDI port name substring. For [`RunMode::MidiOut`] it picks the output
     /// port; for a playable preset it picks the input port. `None` = first real.
     pub midi_port: Option<String>,
+    /// If set, serve the web control surface on this port (generative audio only).
+    /// `None` = no surface. See [`web`].
+    pub web: Option<u16>,
 }
 
 impl RunConfig {
@@ -1004,14 +1084,32 @@ impl RunConfig {
             controls.scale = v;
         }
 
+        // MICRORACK_WEB: a port number, or a truthy word for the default port.
+        let web = env("MICRORACK_WEB").and_then(|s| parse_web_port(&s));
+
         RunConfig {
             preset,
             mode,
             controls,
             seed,
             midi_port: env("MICRORACK_MIDI_PORT"),
+            web,
         }
     }
+}
+
+/// The web control surface's default port.
+pub const DEFAULT_WEB_PORT: u16 = 8080;
+
+/// Parse a `MICRORACK_WEB` / `--web` value: an explicit port number, or a truthy
+/// word (`1`/`on`/`true`/`yes`) meaning [`DEFAULT_WEB_PORT`]. Anything else (incl.
+/// `0`/`off`/`false`) means "off" → `None`.
+pub fn parse_web_port(s: &str) -> Option<u16> {
+    let s = s.trim().to_ascii_lowercase();
+    if let Ok(p) = s.parse::<u16>() {
+        return (p != 0).then_some(p);
+    }
+    matches!(s.as_str(), "on" | "true" | "yes").then_some(DEFAULT_WEB_PORT)
 }
 
 /// The boot/daemon entry point: build the generative black box and play it
@@ -1035,7 +1133,11 @@ pub fn run(config: RunConfig) {
     if config.preset.is_generative() {
         // Self-playing black box — out the Pi's audio, or driving a MIDI synth.
         match config.mode {
-            RunMode::Audio => run_audio(&running, &config),
+            RunMode::Audio => {
+                // The web control surface drives the audio box live (if enabled).
+                let control = start_web_surface(&config);
+                run_audio(&running, &config, control);
+            }
             #[cfg(feature = "midi")]
             RunMode::MidiOut => run_midi_out(&running, &config),
             #[cfg(not(feature = "midi"))]
@@ -1043,7 +1145,7 @@ pub fn run(config: RunConfig) {
                 eprintln!(
                     "MidiOut mode needs the `midi` feature; built without it — playing audio instead."
                 );
-                run_audio(&running, &config);
+                run_audio(&running, &config, start_web_surface(&config));
             }
         }
     } else {
@@ -1057,14 +1159,52 @@ pub fn run(config: RunConfig) {
                  — playing the generative black box instead.",
                 config.preset.name()
             );
-            run_audio(&running, &config);
+            run_audio(&running, &config, start_web_surface(&config));
         }
     }
 }
 
-/// Generative black box out the Pi's audio, until `running` clears.
+/// Start the web control surface if [`RunConfig::web`] is set, returning the
+/// [`ControlQueue`] the audio thread should drain (and `None` when disabled, or
+/// when the build has no `web` feature). The server runs on a detached thread and
+/// dies with the process on shutdown.
 #[cfg(feature = "live")]
-fn run_audio(running: &std::sync::atomic::AtomicBool, config: &RunConfig) {
+fn start_web_surface(config: &RunConfig) -> Option<ControlQueue> {
+    let port = config.web?;
+    #[cfg(feature = "web")]
+    {
+        use std::sync::{Arc, Mutex};
+        let queue = new_control_queue();
+        let state = Arc::new(Mutex::new(web::SurfaceState::from_controls(&config.controls)));
+        let q = queue.clone();
+        let _ = std::thread::Builder::new()
+            .name("microrack-web".into())
+            .spawn(move || {
+                if let Err(e) = web::serve(port, q, state) {
+                    eprintln!("control surface: could not start on port {port}: {e}");
+                }
+            });
+        Some(queue)
+    }
+    #[cfg(not(feature = "web"))]
+    {
+        let _ = port;
+        eprintln!(
+            "MICRORACK_WEB is set, but this build has no `web` feature — rebuild with --features web"
+        );
+        None
+    }
+}
+
+/// Generative black box out the Pi's audio, until `running` clears. When a
+/// `control` queue is given (the web surface), it is drained each audio callback
+/// and applied live to the engine.
+#[cfg(feature = "live")]
+fn run_audio(
+    running: &std::sync::atomic::AtomicBool,
+    config: &RunConfig,
+    control: Option<ControlQueue>,
+) {
     use cpal::traits::{DeviceTrait, StreamTrait};
     use std::sync::atomic::Ordering;
 
@@ -1077,7 +1217,7 @@ fn run_audio(running: &std::sync::atomic::AtomicBool, config: &RunConfig) {
     let channels = cfg.channels() as usize;
     eprintln!("stream: {stream_sr} Hz, {channels} ch");
 
-    let mut patch = generative_patch_controlled(stream_sr, config.seed, config.controls);
+    let (mut patch, targets) = generative_patch_live(stream_sr, config.seed, config.controls);
     eprintln!(
         "microrack: {} — generative black box (seed {}, scale {}) — playing (stop to quit).",
         config.preset.name(),
@@ -1089,6 +1229,14 @@ fn run_audio(running: &std::sync::atomic::AtomicBool, config: &RunConfig) {
     let stream = match device.build_output_stream(
         &cfg.into(),
         move |data: &mut [f32], _: &cpal::OutputCallbackInfo| {
+            // Apply any pending control-surface changes, then render the block.
+            if let Some(q) = &control {
+                if let Ok(mut q) = q.lock() {
+                    while let Some(c) = q.pop_front() {
+                        patch.apply_control(&targets, c);
+                    }
+                }
+            }
             for frame in data.chunks_mut(channels) {
                 let s = patch.next_sample();
                 for out in frame.iter_mut() {

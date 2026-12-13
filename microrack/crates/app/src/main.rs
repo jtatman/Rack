@@ -147,15 +147,33 @@ fn main() {
             }
         }
         "run" => {
-            // microrack run [preset|audio|midi] [port] — the long-running box,
-            // the boot/daemon entry point. Reads MICRORACK_* env for config; the
-            // 2nd arg overrides the preset (drift/bloom/haze/poly/mono) or, for
-            // backward compatibility, the generative mode (audio/midi); the 3rd
-            // overrides the MIDI port (out for midi mode, in for a playable preset).
+            // microrack run [preset|audio|midi] [port] [--web[=PORT]] — the
+            // long-running box, the boot/daemon entry point. Reads MICRORACK_* env
+            // for config; the 1st positional overrides the preset
+            // (drift/bloom/haze/poly/mono) or, for backward compatibility, the
+            // generative mode (audio/midi); the 2nd overrides the MIDI port (out
+            // for midi mode, in for a playable preset). `--web[=PORT]` serves the
+            // web control surface (default port if none given).
             #[cfg(feature = "live")]
             {
                 let mut config = microrack_app::RunConfig::from_env();
-                if let Some(a) = args.get(2) {
+                // Split flags (--foo) from positionals so a flag never gets read
+                // as the preset or the MIDI port.
+                let mut positionals = Vec::new();
+                for a in &args[2..] {
+                    if let Some(rest) = a.strip_prefix("--web") {
+                        let port = rest
+                            .strip_prefix('=')
+                            .and_then(microrack_app::parse_web_port)
+                            .unwrap_or(microrack_app::DEFAULT_WEB_PORT);
+                        config.web = Some(port);
+                    } else if a.starts_with("--") {
+                        eprintln!("ignoring unknown flag '{a}'");
+                    } else {
+                        positionals.push(a);
+                    }
+                }
+                if let Some(a) = positionals.first() {
                     if let Some(p) = microrack_app::Preset::parse(a) {
                         config.preset = p;
                     } else if let Some(m) = microrack_app::RunMode::parse(a) {
@@ -166,8 +184,8 @@ fn main() {
                         );
                     }
                 }
-                if let Some(p) = args.get(3) {
-                    config.midi_port = Some(p.clone());
+                if let Some(p) = positionals.get(1) {
+                    config.midi_port = Some((*p).clone());
                 }
                 microrack_app::run(config);
             }
@@ -182,7 +200,7 @@ fn main() {
                  | play [secs] [midi-port] | midimon [midi-port] [secs] \
                  | midiout [out-port] [secs] [seed] [scale] \
                  | patches | modules \
-                 | run [preset|audio|midi] [port]]"
+                 | run [preset|audio|midi] [port] [--web[=PORT]]]"
             );
             std::process::exit(2);
         }

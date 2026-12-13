@@ -161,6 +161,7 @@ cargo run -p microrack-app --features live,midi -- run     # the black box, fore
 cargo run -p microrack-app --features live,midi -- run bloom       # ...a brighter generative preset
 cargo run -p microrack-app --features live,midi -- run poly nanoPAD # ...the playable poly synth
 cargo run -p microrack-app --features live,midi -- run midi CRAVE  # ...driving an external synth
+cargo run -p microrack-app --features live,web -- run --web        # ...+ the web control surface (:8080)
 cargo run -p microrack-gui -- rack rack.png               # render the whole generative rack to a PNG
 cargo run -p microrack-gui -- screenshot ui.png           # render a single module panel + scope
 cargo run -p microrack-gui --features gl -- run            # the femtovg GL window (needs a GPU)
@@ -204,12 +205,13 @@ retuned without a rebuild:
 | `MICRORACK_RATE` | clock rate in Hz | preset's |
 | `MICRORACK_SEED` | fixed seed for a repeatable evolution | fresh each boot |
 | `MICRORACK_MIDI_PORT` | MIDI port substring — out (`midi` mode) or in (playable preset) | first real port |
+| `MICRORACK_WEB` | serve the web control surface — a port number, or `on` for `8080` (generative audio) | off |
 
 Install it as a per-user service (no root needed to run it):
 
 ```bash
 cd ~/microrack
-cargo build --release --features "live midi"
+cargo build --release --features "live midi web"
 deploy/install-pi.sh
 ```
 
@@ -218,6 +220,33 @@ start (before any login), run once: `sudo loginctl enable-linger $USER`. Edit
 `~/.config/systemd/user/microrack.service` to change mode/scale/etc., then
 `systemctl --user daemon-reload && systemctl --user restart microrack`. Follow
 it with `journalctl --user -u microrack -f`.
+
+## Control surface (web)
+
+A **config surface** without any extra hardware: build with `--features web` and
+pass `--web` (or set `MICRORACK_WEB`) and `run` serves a tiny self-contained web
+page — knobs and selectors that drive the **live** generative engine:
+
+| Control | Range |
+|---|---|
+| Tempo | clock rate, 0.1–30 Hz |
+| Root | C … B |
+| Scale | Chromatic / Major / Minor / Min Pent / Maj Pent |
+| Filter cutoff | 20 Hz – 20 kHz |
+| Resonance | 0 – 0.99 |
+
+```bash
+cargo run -p microrack-app --features "live web" -- run --web        # default port 8080
+cargo run -p microrack-app --features "live web" -- run bloom --web=9000
+```
+
+Open `http://<the-pi>:<port>/` from a phone or laptop; every knob applies
+immediately (changes flow through a control queue the audio thread drains, so no
+audio glitching). It's **std-only** — no web framework — and speaks a minimal
+`GET /set?p=<name>&v=<value>` vocabulary (plus `GET /state`), the same contract a
+future sideloadable Android MIDI-surface app will use. It binds `0.0.0.0` with
+**no authentication**, so keep it to a trusted home network. v1 drives the
+generative audio box; MIDI-out and the playable presets are a later step.
 
 ## Next steps toward a running clone
 
