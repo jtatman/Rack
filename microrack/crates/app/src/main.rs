@@ -129,15 +129,42 @@ fn main() {
                 eprintln!("built without MIDI. Rebuild with `--features midi`.");
             }
         }
+        "patches" => {
+            // List the curated presets (ready patches) and how to select one.
+            println!("microrack presets — pick with `microrack run <name>` or MICRORACK_PATCH=<name>:");
+            for p in microrack_app::Preset::ALL {
+                println!("  {:<6}  {}", p.name(), p.description());
+            }
+        }
+        "modules" => {
+            // List the fixed module set the presets are wired from.
+            println!(
+                "microrack module set — {} fixed modules (no dynamic loading):",
+                microrack_app::MODULES.len()
+            );
+            for (name, desc) in microrack_app::MODULES {
+                println!("  {name:<9} {desc}");
+            }
+        }
         "run" => {
-            // microrack run [audio|midi] [out-port] — the long-running black box,
-            // the boot/daemon entry point. Reads MICRORACK_* env for config;
-            // optional args override the mode and the MIDI-out port.
+            // microrack run [preset|audio|midi] [port] — the long-running box,
+            // the boot/daemon entry point. Reads MICRORACK_* env for config; the
+            // 2nd arg overrides the preset (drift/bloom/haze/poly/mono) or, for
+            // backward compatibility, the generative mode (audio/midi); the 3rd
+            // overrides the MIDI port (out for midi mode, in for a playable preset).
             #[cfg(feature = "live")]
             {
                 let mut config = microrack_app::RunConfig::from_env();
-                if let Some(m) = args.get(2).and_then(|s| microrack_app::RunMode::parse(s)) {
-                    config.mode = m;
+                if let Some(a) = args.get(2) {
+                    if let Some(p) = microrack_app::Preset::parse(a) {
+                        config.preset = p;
+                    } else if let Some(m) = microrack_app::RunMode::parse(a) {
+                        config.mode = m;
+                    } else {
+                        eprintln!(
+                            "unknown preset/mode '{a}'; run `microrack patches` to list presets"
+                        );
+                    }
                 }
                 if let Some(p) = args.get(3) {
                     config.midi_port = Some(p.clone());
@@ -154,7 +181,8 @@ fn main() {
                 "usage: microrack [render | generate | midi | poly <out.wav> [secs] \
                  | play [secs] [midi-port] | midimon [midi-port] [secs] \
                  | midiout [out-port] [secs] [seed] [scale] \
-                 | run [audio|midi] [out-port]]"
+                 | patches | modules \
+                 | run [preset|audio|midi] [port]]"
             );
             std::process::exit(2);
         }

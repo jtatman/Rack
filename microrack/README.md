@@ -155,7 +155,11 @@ cargo run -p microrack-app -- poly out.wav 6               # a polyphonic chord 
 cargo run -p microrack-app -- render out.wav 5             # the simpler VCO→filter demo
 cargo run -p microrack-app --features live -- play 10      # live: the black box
 cargo run -p microrack-app --features live,midi -- play 60 # live: play it from a controller
+cargo run -p microrack-app -- patches                     # list the ready-to-play presets
+cargo run -p microrack-app -- modules                     # list the fixed module set
 cargo run -p microrack-app --features live,midi -- run     # the black box, forever (boot/daemon)
+cargo run -p microrack-app --features live,midi -- run bloom       # ...a brighter generative preset
+cargo run -p microrack-app --features live,midi -- run poly nanoPAD # ...the playable poly synth
 cargo run -p microrack-app --features live,midi -- run midi CRAVE  # ...driving an external synth
 cargo run -p microrack-gui -- rack rack.png               # render the whole generative rack to a PNG
 cargo run -p microrack-gui -- screenshot ui.png           # render a single module panel + scope
@@ -167,21 +171,39 @@ cargo run -p microrack-gui --features gl -- run            # the femtovg GL wind
 device is present, so they're safe to try anywhere. On the Pi, network rtpMIDI via
 `raveloxmidi` shows up as an ALSA port, so the same `--features midi` path receives it.
 
+## Presets (the ready patches)
+
+microrack ships a small, **fixed** set of modules (`microrack modules`) wired
+into a handful of named, ready-to-play **presets** (`microrack patches`):
+
+| Preset | Character |
+|---|---|
+| `drift` | self-playing black box — minor-pentatonic drift (the default) |
+| `bloom` | self-playing black box — bright major-pentatonic, slower |
+| `haze` | self-playing black box — dark minor scale, slow wander |
+| `poly` | playable 8-voice polyphonic synth (needs a MIDI controller) |
+| `mono` | playable monophonic synth (needs a MIDI controller) |
+
+Pick one with `microrack run <preset>` or, for the boot service, `MICRORACK_PATCH=<preset>`.
+The generative presets set a scale/root/tempo character that `MICRORACK_SCALE`/`ROOT`/`RATE`
+still override; the playable presets open a MIDI input and stay silent until you play.
+
 ## Run on boot (the Pi black box)
 
-`run` is the long-running daemon form: it plays the generative black box
-**forever**, and shuts down cleanly on `SIGINT`/`SIGTERM` (so `systemctl stop`
-never leaves a MIDI note hanging). It's configured from the environment, so the
-service can be retuned without a rebuild:
+`run` is the long-running daemon form: it plays the chosen preset **forever**,
+and shuts down cleanly on `SIGINT`/`SIGTERM` (so `systemctl stop` never leaves a
+MIDI note hanging). It's configured from the environment, so the service can be
+retuned without a rebuild:
 
 | Variable | Meaning | Default |
 |---|---|---|
-| `MICRORACK_MODE` | `audio` (out the Pi's output) or `midi` (drive an external synth) | `audio` |
-| `MICRORACK_SCALE` | 0=chromatic 1=major 2=minor 3=min-pent 4=maj-pent | min-pent |
-| `MICRORACK_ROOT` | root note, 0=C .. 11=B | 0 |
-| `MICRORACK_RATE` | clock rate in Hz | 3.0 |
+| `MICRORACK_PATCH` | which preset to play (`drift`/`bloom`/`haze`/`poly`/`mono`) | `drift` |
+| `MICRORACK_MODE` | for generative presets: `audio` (Pi output) or `midi` (drive an external synth) | `audio` |
+| `MICRORACK_SCALE` | 0=chromatic 1=major 2=minor 3=min-pent 4=maj-pent | preset's |
+| `MICRORACK_ROOT` | root note, 0=C .. 11=B | preset's |
+| `MICRORACK_RATE` | clock rate in Hz | preset's |
 | `MICRORACK_SEED` | fixed seed for a repeatable evolution | fresh each boot |
-| `MICRORACK_MIDI_PORT` | MIDI-out port substring (`midi` mode) | first real port |
+| `MICRORACK_MIDI_PORT` | MIDI port substring — out (`midi` mode) or in (playable preset) | first real port |
 
 Install it as a per-user service (no root needed to run it):
 

@@ -828,6 +828,115 @@ pub fn play(sample_rate: f32, seconds: f32, midi_filter: Option<&str>) {
     std::thread::sleep(std::time::Duration::from_secs_f32(seconds));
 }
 
+/// microrack's curated, **fixed** module set — the complete palette the box
+/// ships with (no dynamic loading, à la Cardinal MINI). Each entry is a module
+/// name and its one-line role; `microrack modules` prints this. These are the
+/// building blocks every [`Preset`] is wired from.
+pub const MODULES: &[(&str, &str)] = &[
+    ("VCO", "voltage-controlled oscillator (sine/saw/square, 1 V/oct, poly)"),
+    ("VCF", "resonant state-variable filter with CV cutoff"),
+    ("VCA", "voltage-controlled amplifier"),
+    ("Env", "gate-driven ADSR envelope (poly)"),
+    ("LFO", "low-frequency oscillator for slow modulation"),
+    ("Clock", "pulse clock at a settable rate — the heartbeat"),
+    ("Random", "clocked random CV, stepped + slewed outputs"),
+    ("Quantize", "snap pitch CV to a root + scale (major/minor/pentatonic)"),
+    ("Mix", "sum and attenuate signals to one output"),
+    ("MidiToCv", "MIDI in → pitch/gate/velocity/mod CV (poly)"),
+    ("CvToMidi", "pitch + gate CV → a MIDI note stream out"),
+];
+
+/// A curated, ready-to-play patch built from the fixed [`MODULES`] set — the
+/// presets the box ships with. **Generative** presets self-play (the black box);
+/// **playable** presets want a MIDI controller. Selectable by name from the CLI
+/// (`microrack run <name>`) or the boot daemon (`MICRORACK_PATCH=<name>`), so a
+/// character can be chosen without a rebuild. See `microrack patches`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Preset {
+    /// Generative black box: minor-pentatonic drift, medium tempo (the default).
+    Drift,
+    /// Generative black box: major-pentatonic, slower and airier — brighter mood.
+    Bloom,
+    /// Generative black box: full minor scale, slow — a darker, moodier wander.
+    Haze,
+    /// Playable 8-voice polyphonic synth (needs a MIDI input).
+    Poly,
+    /// Playable monophonic synth (needs a MIDI input).
+    Mono,
+}
+
+impl Preset {
+    /// Every preset, in listing order.
+    pub const ALL: [Preset; 5] = [
+        Preset::Drift,
+        Preset::Bloom,
+        Preset::Haze,
+        Preset::Poly,
+        Preset::Mono,
+    ];
+
+    /// The canonical lower-case name (what `parse` accepts and listings show).
+    pub fn name(self) -> &'static str {
+        match self {
+            Preset::Drift => "drift",
+            Preset::Bloom => "bloom",
+            Preset::Haze => "haze",
+            Preset::Poly => "poly",
+            Preset::Mono => "mono",
+        }
+    }
+
+    /// One-line description for `microrack patches`.
+    pub fn description(self) -> &'static str {
+        match self {
+            Preset::Drift => "self-playing black box — minor-pentatonic drift (default)",
+            Preset::Bloom => "self-playing black box — bright major-pentatonic, slower",
+            Preset::Haze => "self-playing black box — dark minor scale, slow wander",
+            Preset::Poly => "playable 8-voice poly synth (needs MIDI input)",
+            Preset::Mono => "playable mono synth (needs MIDI input)",
+        }
+    }
+
+    /// Parse a preset name, case/whitespace-insensitively. `generative`/`default`
+    /// are aliases for [`Preset::Drift`]. Unknown names return `None`.
+    pub fn parse(s: &str) -> Option<Preset> {
+        match s.trim().to_ascii_lowercase().as_str() {
+            "drift" | "generative" | "default" => Some(Preset::Drift),
+            "bloom" => Some(Preset::Bloom),
+            "haze" => Some(Preset::Haze),
+            "poly" => Some(Preset::Poly),
+            "mono" => Some(Preset::Mono),
+            _ => None,
+        }
+    }
+
+    /// Whether the preset self-plays (true) or needs a MIDI controller (false).
+    pub fn is_generative(self) -> bool {
+        matches!(self, Preset::Drift | Preset::Bloom | Preset::Haze)
+    }
+
+    /// Base generative controls — the preset's scale/root/tempo character.
+    /// (Playable presets return the defaults; their controls are unused.)
+    /// `MICRORACK_RATE`/`ROOT`/`SCALE` env vars override individual fields.
+    fn base_controls(self) -> GenerativeControls {
+        match self {
+            // Drift matches the historical default exactly (scale 3 = Min Pent).
+            Preset::Drift => GenerativeControls { clock_rate: 3.0, root: 0, scale: 3 },
+            Preset::Bloom => GenerativeControls { clock_rate: 2.0, root: 0, scale: 4 },
+            Preset::Haze => GenerativeControls { clock_rate: 1.2, root: 0, scale: 2 },
+            Preset::Poly | Preset::Mono => GenerativeControls::default(),
+        }
+    }
+
+    /// Polyphony for a playable preset (1 = mono).
+    fn voices(self) -> usize {
+        match self {
+            Preset::Poly => 8,
+            _ => 1,
+        }
+    }
+}
+
 /// What the long-running [`run`] daemon does when it starts.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum RunMode {
@@ -854,10 +963,13 @@ impl RunMode {
 /// the CLI may then override the mode and MIDI port.
 #[derive(Clone, Debug)]
 pub struct RunConfig {
+    /// Which ready patch to play (generative character or playable synth).
+    pub preset: Preset,
     pub mode: RunMode,
     pub controls: GenerativeControls,
     pub seed: u64,
-    /// MIDI-out port substring (MidiOut mode only). `None` = first real port.
+    /// MIDI port name substring. For [`RunMode::MidiOut`] it picks the output
+    /// port; for a playable preset it picks the input port. `None` = first real.
     pub midi_port: Option<String>,
 }
 
@@ -868,6 +980,9 @@ impl RunConfig {
     pub fn from_env() -> RunConfig {
         let env = |k: &str| std::env::var(k).ok().filter(|s| !s.trim().is_empty());
 
+        let preset = env("MICRORACK_PATCH")
+            .and_then(|s| Preset::parse(&s))
+            .unwrap_or(Preset::Drift);
         let mode = env("MICRORACK_MODE")
             .and_then(|s| RunMode::parse(&s))
             .unwrap_or(RunMode::Audio);
@@ -875,7 +990,8 @@ impl RunConfig {
             .and_then(|s| s.trim().parse::<u64>().ok())
             .unwrap_or_else(entropy_seed);
 
-        let mut controls = GenerativeControls::default();
+        // Start from the preset's character, then let explicit env vars win.
+        let mut controls = preset.base_controls();
         if let Some(v) = env("MICRORACK_RATE").and_then(|s| s.trim().parse::<f32>().ok()) {
             if v > 0.0 {
                 controls.clock_rate = v;
@@ -889,6 +1005,7 @@ impl RunConfig {
         }
 
         RunConfig {
+            preset,
             mode,
             controls,
             seed,
@@ -915,14 +1032,30 @@ pub fn run(config: RunConfig) {
         }
     }
 
-    match config.mode {
-        RunMode::Audio => run_audio(&running, &config),
+    if config.preset.is_generative() {
+        // Self-playing black box — out the Pi's audio, or driving a MIDI synth.
+        match config.mode {
+            RunMode::Audio => run_audio(&running, &config),
+            #[cfg(feature = "midi")]
+            RunMode::MidiOut => run_midi_out(&running, &config),
+            #[cfg(not(feature = "midi"))]
+            RunMode::MidiOut => {
+                eprintln!(
+                    "MidiOut mode needs the `midi` feature; built without it — playing audio instead."
+                );
+                run_audio(&running, &config);
+            }
+        }
+    } else {
+        // Playable preset (poly/mono) — audio out with a live MIDI input.
         #[cfg(feature = "midi")]
-        RunMode::MidiOut => run_midi_out(&running, &config),
+        run_playable(&running, &config);
         #[cfg(not(feature = "midi"))]
-        RunMode::MidiOut => {
+        {
             eprintln!(
-                "MidiOut mode needs the `midi` feature; built without it — playing audio instead."
+                "the `{}` preset needs the `midi` feature (MIDI input); built without it \
+                 — playing the generative black box instead.",
+                config.preset.name()
             );
             run_audio(&running, &config);
         }
@@ -946,8 +1079,10 @@ fn run_audio(running: &std::sync::atomic::AtomicBool, config: &RunConfig) {
 
     let mut patch = generative_patch_controlled(stream_sr, config.seed, config.controls);
     eprintln!(
-        "microrack: generative black box — seed {}, scale {} — playing (stop to quit).",
-        config.seed, config.controls.scale
+        "microrack: {} — generative black box (seed {}, scale {}) — playing (stop to quit).",
+        config.preset.name(),
+        config.seed,
+        config.controls.scale
     );
 
     let err_fn = |e| eprintln!("stream error: {e}");
@@ -1042,6 +1177,72 @@ fn run_midi_out(running: &std::sync::atomic::AtomicBool, config: &RunConfig) {
         let _ = conn.send(&MidiMessage::NoteOff { note }.to_bytes());
     }
     eprintln!("microrack: stopping (all notes off).");
+}
+
+/// A playable preset (poly/mono) out the Pi's audio, with a live MIDI input, until
+/// `running` clears. Opens the input port by [`RunConfig::midi_port`] substring;
+/// stays silent until a note arrives if nothing is connected yet.
+#[cfg(all(feature = "live", feature = "midi"))]
+fn run_playable(running: &std::sync::atomic::AtomicBool, config: &RunConfig) {
+    use cpal::traits::{DeviceTrait, StreamTrait};
+    use std::sync::atomic::Ordering;
+
+    let sample_rate = 44_100.0_f32;
+    let (device, cfg) = match open_audio_output(sample_rate) {
+        Some(x) => x,
+        None => return,
+    };
+    let stream_sr = cfg.sample_rate().0 as f32;
+    let channels = cfg.channels() as usize;
+    eprintln!("stream: {stream_sr} Hz, {channels} ch");
+
+    let (mut patch, queue) = match config.preset {
+        Preset::Poly => poly_midi_patch(stream_sr, config.preset.voices()),
+        _ => midi_patch(stream_sr),
+    };
+    // Keep the connection alive for the lifetime of the run.
+    let _conn = open_midi_input(queue, config.midi_port.as_deref());
+    if _conn.is_some() {
+        eprintln!(
+            "microrack: {} — MIDI connected, play your controller (stop to quit).",
+            config.preset.name()
+        );
+    } else {
+        eprintln!(
+            "microrack: {} — no MIDI input yet; silent until a note arrives (stop to quit).",
+            config.preset.name()
+        );
+    }
+
+    let err_fn = |e| eprintln!("stream error: {e}");
+    let stream = match device.build_output_stream(
+        &cfg.into(),
+        move |data: &mut [f32], _: &cpal::OutputCallbackInfo| {
+            for frame in data.chunks_mut(channels) {
+                let s = patch.next_sample();
+                for out in frame.iter_mut() {
+                    *out = s;
+                }
+            }
+        },
+        err_fn,
+        None,
+    ) {
+        Ok(s) => s,
+        Err(e) => {
+            eprintln!("failed to build audio stream: {e}");
+            return;
+        }
+    };
+    if let Err(e) = stream.play() {
+        eprintln!("failed to start audio stream: {e}");
+        return;
+    }
+
+    while running.load(Ordering::SeqCst) {
+        std::thread::sleep(std::time::Duration::from_millis(200));
+    }
+    eprintln!("microrack: stopping.");
 }
 
 #[cfg(test)]
@@ -1159,6 +1360,45 @@ mod tests {
                 assert!(*note <= 127);
             }
         }
+    }
+
+    #[test]
+    fn preset_parses_and_catalog_round_trips() {
+        assert_eq!(Preset::parse("drift"), Some(Preset::Drift));
+        assert_eq!(Preset::parse("DEFAULT"), Some(Preset::Drift));
+        assert_eq!(Preset::parse("generative"), Some(Preset::Drift));
+        assert_eq!(Preset::parse(" poly "), Some(Preset::Poly));
+        assert_eq!(Preset::parse("mono"), Some(Preset::Mono));
+        assert_eq!(Preset::parse("nope"), None);
+        // Every preset parses back from its own name and has a description.
+        for p in Preset::ALL {
+            assert_eq!(Preset::parse(p.name()), Some(p), "{} must parse", p.name());
+            assert!(!p.description().is_empty(), "{} needs a description", p.name());
+        }
+        // Drift must stay byte-identical to the historical default controls.
+        let d = GenerativeControls::default();
+        let b = Preset::Drift.base_controls();
+        assert_eq!((d.scale, d.root, d.clock_rate), (b.scale, b.root, b.clock_rate));
+    }
+
+    #[test]
+    fn generative_presets_render_nonsilent_bounded_audio() {
+        let sr = 44100.0;
+        for p in Preset::ALL.into_iter().filter(|p| p.is_generative()) {
+            let mut patch = generative_patch_controlled(sr, 42, p.base_controls());
+            let buf = render(&mut patch, 1.5, sr);
+            assert!(buf.iter().all(|x| x.abs() <= 1.0), "{} must be bounded", p.name());
+            let rms = (buf.iter().map(|x| x * x).sum::<f32>() / buf.len() as f32).sqrt();
+            assert!(rms > 0.005, "{} should be non-silent, rms = {rms}", p.name());
+        }
+    }
+
+    #[test]
+    fn module_catalog_lists_the_fixed_set() {
+        assert_eq!(MODULES.len(), 11, "the curated set is 11 modules");
+        assert!(MODULES.iter().any(|(n, _)| *n == "VCO"));
+        assert!(MODULES.iter().any(|(n, _)| *n == "MidiToCv"));
+        assert!(MODULES.iter().all(|(n, d)| !n.is_empty() && !d.is_empty()));
     }
 
     #[test]

@@ -14,10 +14,13 @@ Wants=sound.target
 
 [Service]
 Type=simple
-# What to do at boot. MODE=audio plays out the Pi's own output (default);
+# Which preset to play: drift (default), bloom, haze (self-playing black boxes),
+# or poly / mono (playable — need a MIDI controller). `microrack patches` lists them.
+Environment=MICRORACK_PATCH=drift
+# For the generative presets: MODE=audio plays out the Pi's own output (default);
 # MODE=midi instead drives an external synth over a hardware MIDI OUT port.
 Environment=MICRORACK_MODE=audio
-# Optional knobs (uncomment to set; otherwise sensible defaults apply):
+# Optional knobs (uncomment to override the preset's own character):
 #   scale: 0=chromatic 1=major 2=minor 3=min-pent 4=maj-pent
 #Environment=MICRORACK_SCALE=3
 #   root: 0=C .. 11=B
@@ -26,7 +29,7 @@ Environment=MICRORACK_MODE=audio
 #Environment=MICRORACK_RATE=3.0
 #   fixed seed for a repeatable evolution (omit for a fresh one each boot)
 #Environment=MICRORACK_SEED=
-#   MIDI-out port name substring, MODE=midi only (e.g. CRAVE)
+#   MIDI port name substring — out (MODE=midi) or in (poly/mono preset), e.g. CRAVE
 #Environment=MICRORACK_MIDI_PORT=CRAVE
 ExecStart=%h/microrack/target/release/microrack run
 # Keep it playing: restart if it ever exits.
