@@ -35,3 +35,7 @@
 .beads-credential-key
 .beads/proxieddb/
 *.gate.lock*
+
+# mnemoria memory store: track the data (log.bin, manifest.json),
+# but never the advisory lock file.
+mnemoria/mnemoria.lock
