@@ -239,17 +239,20 @@ opts(document.getElementById("scale"), SCALES);
 
 function set(p, v) { fetch(`/set?p=${p}&v=${encodeURIComponent(v)}`).catch(()=>{}); }
 function fmtHz(v){ return (v>=1000? (v/1000).toFixed(1)+" kHz" : Math.round(v)+" Hz"); }
+// The clock is a raw CV pulse: Hz is honest for the signal, BPM for the song
+// (one pulse = one beat, so BPM = Hz * 60). Show both so either reading is handy.
+function fmtTempo(v){ return (+v).toFixed(1)+" Hz · "+Math.round(v*60)+" BPM"; }
 
 const tempo=document.getElementById("tempo"), cutoff=document.getElementById("cutoff"),
       reso=document.getElementById("resonance"), root=document.getElementById("root"), scale=document.getElementById("scale");
-tempo.oninput = ()=>{ document.getElementById("tempo-v").textContent = (+tempo.value).toFixed(1)+" Hz"; set("tempo", tempo.value); };
+tempo.oninput = ()=>{ document.getElementById("tempo-v").textContent = fmtTempo(tempo.value); set("tempo", tempo.value); };
 cutoff.oninput = ()=>{ document.getElementById("cutoff-v").textContent = fmtHz(+cutoff.value); set("cutoff", cutoff.value); };
 reso.oninput = ()=>{ document.getElementById("resonance-v").textContent = (+reso.value).toFixed(2); set("resonance", reso.value); };
 root.onchange = ()=> set("root", root.value);
 scale.onchange = ()=> set("scale", scale.value);
 
 fetch("/state").then(r=>r.json()).then(s=>{
-  tempo.value=s.tempo; document.getElementById("tempo-v").textContent=(+s.tempo).toFixed(1)+" Hz";
+  tempo.value=s.tempo; document.getElementById("tempo-v").textContent=fmtTempo(s.tempo);
   cutoff.value=s.cutoff; document.getElementById("cutoff-v").textContent=fmtHz(+s.cutoff);
   reso.value=s.resonance; document.getElementById("resonance-v").textContent=(+s.resonance).toFixed(2);
   root.value=s.root; scale.value=s.scale;
@@ -310,5 +313,15 @@ mod tests {
     fn page_references_the_endpoints() {
         assert!(PAGE.contains("/state"));
         assert!(PAGE.contains("/set?p="));
+    }
+
+    #[test]
+    fn tempo_readout_shows_both_hz_and_bpm() {
+        // The surface displays the clock in both units (Hz for the CV signal,
+        // BPM = Hz * 60 for the song) so either reading is at hand.
+        assert!(PAGE.contains("fmtTempo"), "tempo formatter missing");
+        assert!(PAGE.contains("BPM"), "page should show BPM");
+        assert!(PAGE.contains("Hz"), "page should show Hz");
+        assert!(PAGE.contains("*60"), "page should convert Hz to BPM");
     }
 }
